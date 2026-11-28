@@ -2,63 +2,102 @@
   import "../app.css";
   import { page } from "$app/stores";
   import { onMount } from "svelte";
-  import { currentPrayer, clockFormat, theme, visualMode } from "$lib/stores";
-  import type { VisualMode } from "$lib/types";
-  import { fade } from "svelte/transition";
+  import { language, palette, syncDesktopConfig, t, theme, visualMode } from "$lib/stores";
+  import { languageDirection } from "$lib/locales";
+  import type { Message } from "$lib/messages";
+  import type { AppConfig } from "$lib/types";
   import {
     invoke,
     checkForUpdates,
-    isShortcutRegistered,
-    registerShortcut,
+    isTauriRuntime,
     getCurrentWindow,
   } from "$lib/desktop/api";
   import PrayerAlert from "$lib/components/PrayerAlert.svelte";
 
-  interface PrayerTimesResponse {
-    next_prayer: string | null;
-    // other fields we might need later
-  }
-
   let { children } = $props();
   let globalError = $state<string | null>(null);
-  let isWindowVisible = $state(true);
+  let themeSaving = $state(false);
+
+  const navItems: { href: string; label: Message; icon: string }[] = [
+    {
+      href: "/",
+      label: "today",
+      icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M12 7v5l3 2",
+    },
+    {
+      href: "/schedule",
+      label: "calendar",
+      icon: "M6 5h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z M8 3v4 M16 3v4 M4 11h16",
+    },
+    {
+      href: "/statistics",
+      label: "stats",
+      icon: "M5 20v-6 M12 20V8 M19 20V10 M3 20h18",
+    },
+    {
+      href: "/settings",
+      label: "settings",
+      icon: "M4 8h7 M15 8h5 M4 16h1 M9 16h11 M15 8a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z M9 16a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z",
+    },
+    {
+      href: "/agenda",
+      label: "agenda",
+      icon: "M7 3h10v4H7z M7 5H4v16h16V5h-3 M8 11h8 M8 16h8",
+    },
+    {
+      href: "/about",
+      label: "about",
+      icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M12 11v5 M12 8h.01",
+    },
+  ];
+
+  function isActive(href: string, pathname: string): boolean {
+    return href === "/" ? pathname === "/" : pathname.startsWith(href);
+  }
+
+  const themeIcons: Record<"system" | "light" | "dark", string> = {
+    system: "M4 4h16v11H4Z M9 19h6 M12 15v4",
+    light: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
+    dark: "M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z",
+  };
+  const themeOrder: Array<"system" | "light" | "dark"> = [
+    "system",
+    "light",
+    "dark",
+  ];
+
+  async function cycleTheme() {
+    if (themeSaving) return;
+    const next = themeOrder[(themeOrder.indexOf($theme) + 1) % themeOrder.length];
+    const previous = $theme;
+    theme.set(next);
+    themeSaving = true;
+    try {
+      const cfg = await invoke<AppConfig>("get_config");
+      cfg.appearance.theme = next;
+      await invoke("save_config", { config: cfg });
+    } catch (e) {
+      theme.set(previous);
+      console.error("Failed to persist theme:", e);
+    } finally {
+      themeSaving = false;
+    }
+  }
 
   function applyIdle(idle: boolean) {
     if (typeof document === "undefined") return;
     document.documentElement.dataset.idle = idle ? "true" : "false";
   }
 
-  function applyVisualMode(mode: VisualMode) {
-    visualMode.set(mode);
-    if (typeof document === "undefined") return;
-    document.documentElement.dataset.visual = mode;
-  }
-
-  function resolveVisualMode(cfg: any): VisualMode {
-    const raw = cfg?.appearance?.visual_mode;
-    if (raw === "glass") return "glass";
-    return "performance";
-  }
-
-  async function loadConfig() {
+  async function loadConfig(isMain: boolean) {
     try {
-      const cfg = await invoke<any>("get_config");
-      if (cfg?.appearance?.clock_format)
-        clockFormat.set(cfg.appearance.clock_format);
-      if (cfg?.appearance?.theme) theme.set(cfg.appearance.theme);
-      applyVisualMode(resolveVisualMode(cfg));
+      const cfg = await invoke<AppConfig>("get_config");
+      syncDesktopConfig(cfg);
+      if (isMain && cfg.advanced.auto_update_check) {
+        void checkForUpdates().catch((e) => console.warn("Update check failed:", e));
+      }
     } catch (e) {
       console.error("Failed to load config:", e);
-    }
-  }
-
-  async function updatePrayerTimes() {
-    if (!isWindowVisible) return;
-    try {
-      const times = await invoke<PrayerTimesResponse>("get_prayer_times");
-      currentPrayer.set(times.next_prayer);
-    } catch (e) {
-      console.error("Failed to fetch prayer times:", e);
     }
   }
 
@@ -73,21 +112,12 @@
     window.addEventListener("error", handleError);
     window.addEventListener("unhandledrejection", handleRejection);
 
-    // Initial fetch
-    loadConfig();
-    updatePrayerTimes();
+    const isDesktop = isTauriRuntime();
 
-    // Refresh every minute
-    const interval = setInterval(updatePrayerTimes, 60000);
-
-    // Check if in desktop context before setting up native plugins
-    const isDesktop =
-      typeof window !== "undefined" &&
-      ("__TAURI_INTERNALS__" in window ||
-        "__TAURI__" in window ||
-        "electronAPI" in window);
-
+    const isMain = !$page.url.pathname.startsWith("/alert");
     let unlistenVisibility: (() => void) | undefined;
+    let isWindowVisible = true;
+    let disposed = false;
 
     const handleDocumentVisibility = () => {
       const pageVisible = document.visibilityState === "visible";
@@ -95,101 +125,64 @@
     };
     document.addEventListener("visibilitychange", handleDocumentVisibility);
 
-    if (isDesktop) {
-      // Set up window visibility detection to pause expensive operations
-      (async () => {
+    if (isDesktop) void loadConfig(isMain);
+    if (isDesktop && isMain) {
+      void (async () => {
         const win = getCurrentWindow();
-        const visible = await win.isVisible();
-        isWindowVisible = visible;
-        applyIdle(!visible);
-        unlistenVisibility = await win.onVisibilityChanged((event: { visible: boolean }) => {
+        const unlisten = await win.onVisibilityChanged((event) => {
           isWindowVisible = event.visible;
-          applyIdle(!event.visible || document.visibilityState !== "visible");
-          if (event.visible) {
-            // Window became visible - immediately refresh stale data
-            updatePrayerTimes();
-          }
+          handleDocumentVisibility();
         });
-      })();
-      // 1. Updater
-      checkForUpdates()
-        .then((update) => {
-          if (update) {
-            console.log(`NanoPrayer Update available: ${update.version}`);
-            // Opting for silent install or background process can be done here.
-            // For now, simple logging of the availability
-          }
-        })
-        .catch((e) => console.error("Update check failed:", e));
+        if (disposed) {
+          unlisten();
+          return;
+        }
+        unlistenVisibility = unlisten;
+        isWindowVisible = await win.isVisible();
+        if (!disposed) handleDocumentVisibility();
+      })().catch((e) => console.warn("Window visibility unavailable:", e));
 
-      // 2. Global Shortcuts
-      const shortcut = "CommandOrControl+Shift+P";
-      isShortcutRegistered(shortcut)
-        .then((registered) => {
-          if (!registered) {
-            registerShortcut(shortcut, (event) => {
-              if (event.state === "Released") {
-                const win = getCurrentWindow();
-                win.isVisible().then((visible) => {
-                  if (visible) win.hide();
-                  else {
-                    win.show();
-                    win.setFocus();
-                  }
-                });
-              }
-            }).catch((e) =>
-              console.error("Global shortcut register failed", e),
-            );
-          }
-        })
-        .catch((e) => console.error(e));
     }
 
     return () => {
+      disposed = true;
       window.removeEventListener("error", handleError);
       window.removeEventListener("unhandledrejection", handleRejection);
       document.removeEventListener("visibilitychange", handleDocumentVisibility);
-      clearInterval(interval);
       unlistenVisibility?.();
     };
   });
 
-  function getGradientClass(nextPrayer: string | null): string {
-    switch (nextPrayer?.toLowerCase()) {
-      case "fajr":
-        return "bg-gradient-to-br from-[#0c1222] via-[#1a2744] to-[#1e3a5f]";
-      case "sunrise":
-        return "bg-gradient-to-br from-[#1a2744] via-[#2d4a6f] to-[#4a6fa5]";
-      case "dhuhr":
-        return "bg-gradient-to-br from-[#0f1729] via-[#1a2744] to-[#2d4a6f]";
-      case "asr":
-        return "bg-gradient-to-br from-[#0f1729] via-[#1e2d4d] to-[#2d4a6f]";
-      case "maghrib":
-        return "bg-gradient-to-br from-[#1a1a2e] via-[#2d3a4f] to-[#1e3a5f]";
-      case "isha":
-        return "bg-gradient-to-br from-[#080c14] via-[#0f1729] to-[#1a2744]";
-      default:
-        return "bg-gradient-to-br from-[#0f1729] via-[#1a2744] to-[#0c1222]";
-    }
-  }
-
-  // Handle theme class on transition
+  // Handle theme class on transition; system mode follows the OS live.
   $effect(() => {
     if (typeof document !== "undefined") {
-      if ($theme === "light") {
-        document.body.classList.add("light");
-      } else if ($theme === "dark") {
-        document.body.classList.remove("light");
+      const root = document.documentElement;
+      if ($theme === "light" || $theme === "dark") {
+        root.classList.toggle("light", $theme === "light");
       } else {
-        // System theme
-        const isDark = window.matchMedia(
-          "(prefers-color-scheme: dark)",
-        ).matches;
-        if (isDark) document.body.classList.remove("light");
-        else document.body.classList.add("light");
+        const media = window.matchMedia("(prefers-color-scheme: dark)");
+        const applySystemTheme = () => {
+          root.classList.toggle("light", !media.matches);
+        };
+        applySystemTheme();
+        media.addEventListener("change", applySystemTheme);
+        return () => media.removeEventListener("change", applySystemTheme);
       }
     }
+  });
+
+  $effect(() => {
+    const root = document.documentElement;
+    root.lang = $language;
+    root.dir = languageDirection($language);
+  });
+
+  $effect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--accent-source", $palette.accent);
+    root.style.setProperty("--gradient-start", $palette.gradient.start_color);
+    root.style.setProperty("--gradient-end", $palette.gradient.end_color);
+    root.dataset.gradient = String($palette.gradient.enabled);
   });
 
   $effect(() => {
@@ -228,173 +221,37 @@
     {@render children()}
   </main>
 {:else}
-  <div
-    class="h-dvh min-h-0 text-[var(--text-main)] transition-colors duration-1000 {$theme ===
-    'light'
-      ? 'bg-[#f8fafc]'
-      : getGradientClass(
-          $currentPrayer,
-        )} flex flex-col relative overflow-hidden {$theme}"
-  >
-    <div
-      class="w-full flex justify-center absolute top-2 md:top-4 left-0 z-50 px-2 sm:px-4 pointer-events-none"
-    >
-      <nav
-        class="app-nav np-surface pointer-events-auto bg-[var(--surface-bg)] border border-[var(--glass-border)] rounded-2xl px-2 py-2 flex justify-center items-center gap-1 shadow-[0_8px_32px_var(--glass-shadow)] max-w-full overflow-x-auto whitespace-nowrap"
-      >
-        <a
-          href="/"
-          aria-label="Praytime Dashboard"
-          aria-current={$page.url.pathname === "/" ? "page" : undefined}
-          class="flex items-center gap-2 px-3 md:px-4 lg:px-5 py-2 md:py-2.5 rounded-xl transition-all duration-300 hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/10 focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none relative group {$page
-            .url.pathname === '/'
-            ? 'text-[var(--text-main)] bg-[var(--text-main)]/20 shadow-md'
-            : 'text-[var(--text-muted)]'}"
-        >
-          <span class="text-xl group-hover:scale-110 transition-transform"
-            >🕒</span
-          >
-          <span class="hidden lg:inline text-sm font-semibold tracking-wide"
-            >Praytime</span
-          >
-          {#if $page.url.pathname === "/"}
-            <div
-              class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-8 h-1 bg-[var(--text-main)] rounded-t-full"
-              in:fade
-            ></div>
-          {/if}
-        </a>
-        <a
-          href="/schedule"
-          aria-label="Monthly Schedule"
-          aria-current={$page.url.pathname.startsWith("/schedule")
-            ? "page"
-            : undefined}
-          class="flex items-center gap-2 px-3 md:px-4 lg:px-5 py-2 md:py-2.5 rounded-xl transition-all duration-300 hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/10 focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none relative group {$page.url.pathname.startsWith(
-            '/schedule',
-          )
-            ? 'text-[var(--text-main)] bg-[var(--text-main)]/20 shadow-md'
-            : 'text-[var(--text-muted)]'}"
-        >
-          <span class="text-xl group-hover:scale-110 transition-transform"
-            >📅</span
-          >
-          <span class="hidden lg:inline text-sm font-semibold tracking-wide"
-            >Schedule</span
-          >
-          {#if $page.url.pathname.startsWith("/schedule")}
-            <div
-              class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-8 h-1 bg-[var(--text-main)] rounded-t-full"
-              in:fade
-            ></div>
-          {/if}
-        </a>
-        <a
-          href="/statistics"
-          aria-label="Prayer Statistics"
-          aria-current={$page.url.pathname.startsWith("/statistics")
-            ? "page"
-            : undefined}
-          class="flex items-center gap-2 px-3 md:px-4 lg:px-5 py-2 md:py-2.5 rounded-xl transition-all duration-300 hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/10 focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none relative group {$page.url.pathname.startsWith(
-            '/statistics',
-          )
-            ? 'text-[var(--text-main)] bg-[var(--text-main)]/20 shadow-md'
-            : 'text-[var(--text-muted)]'}"
-        >
-          <span class="text-xl group-hover:scale-110 transition-transform"
-            >📊</span
-          >
-          <span class="hidden lg:inline text-sm font-semibold tracking-wide"
-            >Stats</span
-          >
-          {#if $page.url.pathname.startsWith("/statistics")}
-            <div
-              class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-8 h-1 bg-[var(--text-main)] rounded-t-full"
-              in:fade
-            ></div>
-          {/if}
-        </a>
-        <a
-          href="/settings"
-          aria-label="Application Settings"
-          aria-current={$page.url.pathname.startsWith("/settings")
-            ? "page"
-            : undefined}
-          class="flex items-center gap-2 px-3 md:px-4 lg:px-5 py-2 md:py-2.5 rounded-xl transition-all duration-300 hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/10 focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none relative group {$page.url.pathname.startsWith(
-            '/settings',
-          )
-            ? 'text-[var(--text-main)] bg-[var(--text-main)]/20 shadow-md'
-            : 'text-[var(--text-muted)]'}"
-        >
-          <span class="text-xl group-hover:scale-110 transition-transform"
-            >⚙️</span
-          >
-          <span class="hidden lg:inline text-sm font-semibold tracking-wide"
-            >Settings</span
-          >
-          {#if $page.url.pathname.startsWith("/settings")}
-            <div
-              class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-8 h-1 bg-[var(--text-main)] rounded-t-full"
-              in:fade
-            ></div>
-          {/if}
-        </a>
-        <a
-          href="/qibla"
-          aria-label="Qibla Compass"
-          aria-current={$page.url.pathname.startsWith("/qibla")
-            ? "page"
-            : undefined}
-          class="flex items-center gap-2 px-3 md:px-4 lg:px-5 py-2 md:py-2.5 rounded-xl transition-all duration-300 hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/10 focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none relative group {$page.url.pathname.startsWith(
-            '/qibla',
-          )
-            ? 'text-[var(--text-main)] bg-[var(--text-main)]/20 shadow-md'
-            : 'text-[var(--text-muted)]'}"
-        >
-          <span class="text-xl group-hover:scale-110 transition-transform"
-            >🧭</span
-          >
-          <span class="hidden lg:inline text-sm font-semibold tracking-wide"
-            >Qibla</span
-          >
-          {#if $page.url.pathname.startsWith("/qibla")}
-            <div
-              class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-8 h-1 bg-[var(--text-main)] rounded-t-full"
-              in:fade
-            ></div>
-          {/if}
-        </a>
-        <a
-          href="/about"
-          aria-label="About the App"
-          aria-current={$page.url.pathname.startsWith("/about")
-            ? "page"
-            : undefined}
-          class="flex items-center gap-2 px-3 md:px-4 lg:px-5 py-2 md:py-2.5 rounded-xl transition-all duration-300 hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/10 focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none relative group {$page.url.pathname.startsWith(
-            '/about',
-          )
-            ? 'text-[var(--text-main)] bg-[var(--text-main)]/20 shadow-md'
-            : 'text-[var(--text-muted)]'}"
-        >
-          <span class="text-xl group-hover:scale-110 transition-transform"
-            >ℹ️</span
-          >
-          <span class="hidden lg:inline text-sm font-semibold tracking-wide"
-            >About</span
-          >
-          {#if $page.url.pathname.startsWith("/about")}
-            <div
-              class="absolute -bottom-1 left-1/2 -translate-x-1/2 w-8 h-1 bg-[var(--text-main)] rounded-t-full"
-              in:fade
-            ></div>
-          {/if}
-        </a>
-      </nav>
-    </div>
+  <div class="app-shell">
+    <a class="skip-link" href="#app-content">Skip to content</a>
+    <header class="app-chrome">
+      <a class="app-brand" href="/" aria-label="NanoPrayer home">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M5 20V11c0-4 7-8 7-8s7 4 7 8v9H5Z M10 20v-5a2 2 0 0 1 4 0v5" />
+        </svg>
+        <span>NanoPrayer</span>
+      </a>
 
-    <main
-      class="flex-1 min-h-0 w-full mx-auto relative z-10 pt-[4.5rem] md:pt-20 pb-3 px-2 sm:px-4"
-    >
+      <nav class="app-nav" aria-label="Main navigation">
+        {#each navItems as item (item.href)}
+          {@const active = isActive(item.href, $page.url.pathname)}
+          <a href={item.href} class="nav-link" aria-current={active ? "page" : undefined} aria-label={$t(item.label)} title={$t(item.label)}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d={item.icon} />
+            </svg>
+            <span>{$t(item.label)}</span>
+          </a>
+        {/each}
+      </nav>
+
+      <button type="button" class="nav-link theme-button" onclick={cycleTheme} disabled={themeSaving} title={$t("theme") + ": " + $t($theme)} aria-label={$t("theme") + ": " + $t($theme)}>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d={themeIcons[$theme]} />
+        </svg>
+        <span>{$t("theme")} · {$t($theme)}</span>
+      </button>
+    </header>
+
+    <main id="app-content" class="app-content" tabindex="-1">
       {@render children()}
     </main>
 
@@ -403,26 +260,112 @@
 {/if}
 
 <style>
-  .app-nav {
-    scrollbar-width: none;
-  }
-  .app-nav::-webkit-scrollbar {
-    display: none;
+  .app-shell {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: 100%;
+    min-width: 0;
+    overflow: hidden;
   }
 
-  /* Global Scrollbar Styling */
-  :global(::-webkit-scrollbar) {
-    width: 8px;
-    height: 8px;
+  .app-chrome {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-width: 0;
+    padding: 0.5rem 0.75rem;
+    background: var(--surface-bg);
+    border-bottom: 1px solid var(--hairline);
   }
-  :global(::-webkit-scrollbar-track) {
-    background: rgba(0, 0, 0, 0.1);
+
+  .app-brand {
+    display: none;
+    align-items: center;
+    gap: 0.625rem;
+    font-weight: 700;
+    font-size: 1.05rem;
+    padding: 0.625rem;
   }
-  :global(::-webkit-scrollbar-thumb) {
-    background: rgba(255, 255, 255, 0.2);
-    border-radius: 4px;
+
+  .app-brand svg {
+    color: var(--accent);
+    flex-shrink: 0;
   }
-  :global(::-webkit-scrollbar-thumb:hover) {
-    background: rgba(255, 255, 255, 0.3);
+
+  .app-nav {
+    display: flex;
+    flex: 1;
+    gap: 0.25rem;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  .app-content {
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    padding: clamp(0.75rem, 2vw, 1.75rem);
+  }
+
+  .nav-link {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.5rem;
+    padding: 0.375rem 0.625rem;
+    border-radius: 0.625rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    white-space: nowrap;
+    transition: color 150ms ease, background-color 150ms ease;
+  }
+
+  .nav-link svg { flex-shrink: 0; }
+  .nav-link:hover { color: var(--text-main); background: var(--surface-raised); }
+
+  .nav-link[aria-current="page"] {
+    color: var(--accent);
+    background: var(--accent-soft);
+    font-weight: 650;
+  }
+
+  .theme-button { cursor: pointer; }
+  .theme-button:disabled { cursor: wait; }
+
+  .skip-link {
+    position: absolute;
+    z-index: 100;
+    inset-block-start: 0.5rem;
+    inset-inline-start: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--accent);
+    color: var(--on-accent);
+    transform: translateY(-150%);
+  }
+
+  .skip-link:focus { transform: none; }
+
+  @media (max-width: 39rem) {
+    .nav-link span { display: none; }
+  }
+
+  @media (min-width: 60rem) {
+    .app-shell {
+      grid-template-columns: 11.5rem minmax(0, 1fr);
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .app-chrome {
+      flex-direction: column;
+      align-items: stretch;
+      padding: 1.125rem 0.75rem;
+      border-bottom: 0;
+      border-inline-end: 1px solid var(--hairline);
+      overflow: auto;
+    }
+
+    .app-brand { display: flex; }
+    .app-nav { flex-direction: column; justify-content: start; flex-wrap: nowrap; }
+    .nav-link { padding-inline: 0.75rem; }
   }
 </style>

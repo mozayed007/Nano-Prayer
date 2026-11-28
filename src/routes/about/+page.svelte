@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { t } from "$lib/stores";
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { getAppVersion, openExternal, invoke } from "$lib/desktop/api";
 
-  /** Native desktop update check result (Tauri + Electron). */
+  /** Native desktop update check result. */
   type DesktopUpdateCheck = {
     available: boolean;
     currentVersion: string;
@@ -38,8 +39,7 @@
     return (
       typeof window !== "undefined" &&
       ("__TAURI_INTERNALS__" in window ||
-        "__TAURI__" in window ||
-        "electronAPI" in window)
+        "__TAURI__" in window )
     );
   }
 
@@ -54,7 +54,7 @@
     try {
       if (!isDesktop()) {
         updateMessage =
-          "Update checks run in the desktop app. Open NanoPrayer (Tauri or Electron) to check.";
+          "Update checks run in the desktop app. Open NanoPrayer to check.";
         checkError = true;
         return;
       }
@@ -122,13 +122,13 @@
   function messageClass(): string {
     if (checkError) return "text-amber-400 font-medium";
     if (hasUpdate) return "text-green-500 font-medium";
-    if (lastStatus === "ahead") return "text-blue-400 font-medium";
+    if (lastStatus === "ahead") return "text-[var(--accent)] font-medium";
     return "text-[var(--text-muted)]";
   }
 </script>
 
 <svelte:head>
-  <title>About - NanoPrayer</title>
+  <title>{$t("about")} · NanoPrayer</title>
 </svelte:head>
 
 <div
@@ -183,7 +183,7 @@
               onclick={openDownloadPage}
               class="bg-green-600 hover:bg-green-500 text-white px-6 py-2.5 rounded-xl font-medium transition-all shadow-lg hover:shadow-green-500/25 active:scale-95 flex items-center gap-2"
             >
-              <span>🌐</span> Go to Download Page
+              Go to Download Page
             </button>
             <button
               type="button"
@@ -198,7 +198,7 @@
               onclick={checkForUpdates}
               class="bg-[var(--text-main)]/10 hover:bg-[var(--text-main)]/20 text-[var(--text-main)] px-6 py-2.5 rounded-xl font-medium transition-all border border-[var(--glass-border)] active:scale-95 flex items-center gap-2"
             >
-              <span>🔄</span> Check for Updates
+              Check for Updates
             </button>
             {#if checkError || lastStatus === "empty" || lastStatus === "error"}
               <button
@@ -226,7 +226,7 @@
           href="https://x.com/A7medV19"
           target="_blank"
           rel="noopener noreferrer"
-          class="font-medium hover:text-blue-400 hover:underline transition-colors"
+          class="font-medium hover:text-[var(--accent)] hover:underline transition-colors"
           >AhmedV19</a
         >
       </p>

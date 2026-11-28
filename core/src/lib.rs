@@ -20,7 +20,7 @@ pub use config::AppConfig;
 pub use error::{Error, Result};
 pub use hijri::{suggest_offset_for_observed, HijriDate};
 pub use location::{City, Coordinates, LocationManager};
-pub use prayer::{PrayerCalculator, PrayerInfo, PrayerTimes};
+pub use prayer::{PrayerCalculator, PrayerInfo, PrayerTimes, QiyamWindow};
 pub use qibla::QiblaDirection;
 pub use reminder::{
     adaptive_scheduler_sleep_secs, is_quiet_hour, is_quiet_hours_range, Reminder, ReminderScheduler,
@@ -34,7 +34,7 @@ pub mod prelude {
     pub use crate::error::{Error, Result};
     pub use crate::hijri::HijriDate;
     pub use crate::location::{City, Coordinates, LocationManager};
-    pub use crate::prayer::{Prayer, PrayerCalculator, PrayerTimes};
+    pub use crate::prayer::{Prayer, PrayerCalculator, PrayerTimes, QiyamWindow};
     pub use crate::qibla::QiblaDirection;
     pub use crate::reminder::{Reminder, ReminderScheduler};
     pub use crate::statistics::{PrayerLog, Statistics};

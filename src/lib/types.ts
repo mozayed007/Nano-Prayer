@@ -35,10 +35,7 @@ export interface ReminderConfig {
 }
 
 export interface AudioSettings {
-  default_adhan: string | null;
   global_volume: number;
-  fade_in_seconds: number;
-  adhan_for_all: boolean;
 }
 
 export interface NotificationSettings {
@@ -50,9 +47,17 @@ export interface NotificationSettings {
 
 export type VisualMode = "performance" | "glass";
 
+export interface PanelGradient {
+  enabled: boolean;
+  start_color: string;
+  end_color: string;
+}
+
 export interface AppearanceSettings {
   theme: "light" | "dark" | "system";
+  language?: string;
   accent_color: string;
+  panel_gradient?: PanelGradient | null;
   clock_format: "hour12" | "hour24";
   show_arabic: boolean;
   animations_enabled: boolean;
@@ -85,6 +90,7 @@ export interface AppConfig {
     maghrib: number;
     isha: number;
   };
+  qiyam_start_offset_minutes: number;
   hijri_offset: number;
   show_hijri: boolean;
   reminders: Record<string, ReminderConfig>;

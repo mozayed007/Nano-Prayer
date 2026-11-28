@@ -88,7 +88,7 @@ export function compareVersions(v1: string, v2: string): number {
   if (v1HasPre && !v2HasPre) return -1;
 
   // Both have prerelease - compare them
-  if (v1HasPre && v2HasPre) {
+  if (p1.prerelease !== null && p2.prerelease !== null) {
     // Simple string comparison for prerelease type (beta > alpha)
     if (p1.prerelease !== p2.prerelease) {
       return p1.prerelease > p2.prerelease ? 1 : -1;

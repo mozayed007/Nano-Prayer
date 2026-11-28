@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { fade, fly } from "svelte/transition";
   import { invoke, listen, type UnlistenFn } from "$lib/desktop/api";
   import { onMount } from "svelte";
 
@@ -122,25 +121,23 @@
     }
   }
 
-  function getIcon(type: string) {
+  function getIconPath(type: string) {
     switch (type) {
       case "before":
-        return "⏳";
+        return "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9 M10.3 21a1.94 1.94 0 0 0 3.4 0";
       case "on_time":
-        return "🕋";
+        return "M4 11h16v10H4Z M4 15h16 M8 11Q12 4 16 11 M2 21h20";
       case "after":
-        return "🕰️";
+        return "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M12 7v5l3 2";
       default:
-        return "🔔";
+        return "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9 M10.3 21a1.94 1.94 0 0 0 3.4 0";
     }
   }
 </script>
 
 {#if visible && alert}
   <div
-    class="fixed bottom-6 right-6 sm:bottom-8 sm:right-8 z-[9999] max-w-sm w-full px-4 sm:px-0"
-    in:fly={{ y: 50, duration: 400 }}
-    out:fade={{ duration: 300 }}
+    class="fixed bottom-6 end-4 sm:bottom-8 sm:end-8 z-[9999] max-w-sm w-[calc(100%-2rem)]"
   >
     <div
       class="glass-card bg-[var(--surface-bg)] border border-[var(--glass-border)] shadow-[0_8px_32px_var(--glass-shadow)] p-5 rounded-2xl flex flex-col gap-4 relative overflow-hidden text-[var(--text-main)]"
@@ -148,14 +145,25 @@
 
       <div class="flex items-start gap-4 relative z-10">
         <div
-          class="text-3xl bg-[var(--text-main)]/10 w-14 h-14 rounded-2xl shadow-inner border border-[var(--glass-border)] flex items-center justify-center shrink-0"
+          class="text-[var(--accent)] bg-[var(--accent-soft)] w-14 h-14 rounded-2xl border border-[var(--accent-border)] flex items-center justify-center shrink-0"
         >
-          {getIcon(alert.alert_type)}
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="26"
+            height="26"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d={getIconPath(alert.alert_type)} />
+          </svg>
         </div>
         <div class="flex-1 pt-1 min-w-0">
-          <h3
-            class="font-bold text-lg leading-tight mb-1 truncate drop-shadow-sm"
-          >
+          <h3 class="font-bold text-lg leading-tight mb-1 truncate">
             {alert.title}
           </h3>
           <p class="text-sm text-[var(--text-muted)] leading-relaxed">
@@ -164,7 +172,7 @@
         </div>
       </div>
       <button
-        class="absolute top-3 right-3 z-20 p-2 hover:bg-[var(--text-main)]/10 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
+        class="absolute top-3 end-3 z-20 p-2 hover:bg-[var(--text-main)]/10 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
         onclick={dismiss}
         aria-label="Dismiss alert"
       >
@@ -175,17 +183,17 @@
         <button
           onclick={markPrayed}
           disabled={dismissing}
-          class="flex-1 py-2.5 px-4 rounded-xl font-medium text-sm transition-all duration-300 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-400/40 hover:border-emerald-300/60 shadow-sm focus:outline-none active:scale-95"
+          class="flex-1 py-2.5 px-4 rounded-xl font-medium text-sm transition-all duration-300 bg-emerald-500/15 hover:bg-emerald-500/25 text-[var(--text-main)] border border-emerald-500/40 focus:outline-none active:scale-95"
         >
           I Prayed
         </button>
         <button
           onclick={dismiss}
           disabled={dismissing}
-          class="flex-1 py-2.5 px-4 rounded-xl font-medium text-sm transition-all duration-300 bg-white/10 hover:bg-white/20 text-white border border-white/20 hover:border-white/40 shadow-sm focus:outline-none active:scale-95"
-          style={alert.alert_type === "on_time"
-            ? "background-color: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.4);"
-            : ""}
+          class="flex-1 py-2.5 px-4 rounded-xl font-medium text-sm transition-all duration-300 border focus:outline-none active:scale-95 {alert
+            .alert_type === "on_time"
+            ? "bg-red-500/15 hover:bg-red-500/25 text-[var(--text-main)] border-red-500/40"
+            : "bg-[var(--text-main)]/10 hover:bg-[var(--text-main)]/20 text-[var(--text-main)] border-[var(--glass-border)]"}"
         >
           {alert.alert_type === "on_time" ? "Stop & Dismiss" : "Dismiss"}
         </button>

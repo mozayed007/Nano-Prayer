@@ -1,6 +1,6 @@
 [package]
 name = "nano-pray-reminder"
-version = "0.1.6"
+version = "0.1.7"
 description = "A modern, lightweight Islamic prayer time reminder app"
 authors = ["Muhammad Z. Ahmed"]
 edition = "2021"
@@ -38,7 +38,10 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 # Windows API for WebView2 check
 [target.'cfg(target_os = "windows")'.dependencies]
+iana-time-zone = "0.1"
 windows = { version = "0.58", features = [
+    "Devices_Geolocation",
+    "Foundation",
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",

@@ -5,14 +5,23 @@
 //! SetIsVisible(false) stops the WebView2 compositor.
 
 use serde::Serialize;
-use tauri::{Emitter, WebviewWindow};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, Manager, WebviewWindow};
+
+#[derive(Default)]
+pub struct MainWebviewIdle(AtomicBool);
 
 #[derive(Clone, Serialize)]
 struct VisibilityPayload {
     visible: bool,
 }
 
-pub fn set_webview_gpu_idle(window: &WebviewWindow, idle: bool) {
+fn set_webview_gpu_idle(window: &WebviewWindow, idle: bool) {
+    let state = window.state::<MainWebviewIdle>();
+    if state.0.swap(idle, Ordering::Relaxed) == idle {
+        return;
+    }
+
     #[cfg(windows)]
     {
         let idle_flag = idle;
@@ -23,10 +32,7 @@ pub fn set_webview_gpu_idle(window: &WebviewWindow, idle: bool) {
         }
     }
 
-    let _ = window.emit(
-        "np-window-visibility",
-        VisibilityPayload { visible: !idle },
-    );
+    let _ = window.emit("np-window-visibility", VisibilityPayload { visible: !idle });
 }
 
 #[cfg(windows)]
@@ -40,6 +46,12 @@ fn apply_webview2_idle(webview: &tauri::webview::PlatformWebview, idle: bool) {
     }
 }
 
+pub fn sync_main_visibility(window: &WebviewWindow, empty_size: bool) -> tauri::Result<()> {
+    let visible = !empty_size && window.is_visible()? && !window.is_minimized()?;
+    set_webview_gpu_idle(window, !visible);
+    Ok(())
+}
+
 pub fn hide_main_for_tray(window: &WebviewWindow) -> tauri::Result<()> {
     window.hide()?;
     set_webview_gpu_idle(window, true);
@@ -47,8 +59,9 @@ pub fn hide_main_for_tray(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn show_main_from_tray(window: &WebviewWindow) -> tauri::Result<()> {
-    set_webview_gpu_idle(window, false);
     window.show()?;
+    window.unminimize()?;
+    set_webview_gpu_idle(window, false);
     let _ = window.set_focus();
     Ok(())
 }

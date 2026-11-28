@@ -3,7 +3,7 @@
 ![NanoPrayReminder Banner](static/banner.png)
 > **Credits:** Banner and App Icon Design by [AhmedV19](https://x.com/A7medV19)
 
-[![GitHub release (latest)](https://img.shields.io/github/v/release/mozayed007/Nano-Prayer?include_prereleases&label=Latest&color=blue)](https://github.com/mozayed007/Nano-Prayer/releases/latest)
+[![GitHub release (latest)](https://img.shields.io/github/v/release/mozayed007/Nano-Prayer?include_prereleases&label=Latest&color=blue)](https://github.com/mozayed007/Nano-Prayer/releases)
 [![GitHub downloads](https://img.shields.io/github/downloads/mozayed007/Nano-Prayer/total?label=Downloads&color=brightgreen)](https://github.com/mozayed007/Nano-Prayer/releases)
 [![GitHub stars](https://img.shields.io/github/stars/mozayed007/Nano-Prayer?style=flat&color=yellow)](https://github.com/mozayed007/Nano-Prayer/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
@@ -12,35 +12,19 @@
 [![Built with Rust](https://img.shields.io/badge/Backend-Rust-orange.svg)](https://www.rust-lang.org)
 [![Status: Pre-release](https://img.shields.io/badge/Status-Pre--release-orange.svg)](https://github.com/mozayed007/Nano-Prayer/releases)
 
-**A modern, lightweight Islamic prayer time reminder app** built with Rust + Tauri + Svelte. NanoPrayReminder provides accurate prayer times, customizable reminders, and a beautiful native desktop experience.
+NanoPrayer is a Windows app for local prayer times and reminders, built with Rust, Tauri, and Svelte. Get the installer or portable executable from [GitHub Releases](https://github.com/mozayed007/Nano-Prayer/releases). The features below describe the v0.1.7 candidate. See the [prerelease runbook](docs/PRERELEASE-0.1.7.md) for verification status.
 
 ---
 
-## ✨ Features
+## Features
 
-- 🕐 **High-precision prayer times** via `salah` library
-- 🕌 **Multiple calculation methods**, madhab options, high-latitude rules, and manual offsets
-- 📍 **Multi-location management** with search and active location switching
-- 📅 **Hijri date conversion**
-- 🧭 **Qibla direction** with compass view
-- 📊 **Monthly schedule view** and basic prayer analytics/statistics
-- 🤖 **Agent experience (AX)** via JSON CLI, MCP tools/resources/prompts, and reusable agent profiles
-- 🔔 **Per-prayer reminder settings**:
-  - Enable/disable toggle
-  - Minutes before notification
-  - System notifications
-  - Adhan playback
-  - Custom audio file with preview controls
-- 🎨 **Theme support**: Light/dark/system themes
-- 🖥️ **System tray integration** with autostart and global shortcut support
-- 🔄 **Professional update system**: Dual-channel updates (stable/pre-release) with in-app downloads
-- 📦 **Portable & Installed versions**: Choose your preferred deployment method
-
----
-
-## 📸 Screenshots
-
-> Screenshots coming soon. The app features a responsive dashboard, schedule view, statistics, Qibla compass, and settings screens.
+- **Today** shows the next prayer, daily timetable, Hijri date, estimated moon phase, and the Qiyam window. Qiyam defaults to the last third of the night and ends at Fajr. Adjust its start in Settings → Calculation. Its reminders start disabled.
+- **Calendar** shows Gregorian and Hijri dates on one month grid, with Islamic observances, Agenda markers, and prayer times for the selected day. Adjust the calculated Hijri date for local moon sighting when needed.
+- **Agenda** supports events and recurring alarms anchored to either calendar. Use the Suhoor preset for a reminder before Fajr or the daily reading preset for a Quran reading routine (wird). Choose silent, bundled, or custom WAV/MP3 audio.
+- **Location** supports city search and a one-click Windows location lookup. The active location's timezone applies daylight saving automatically. Calculation method, Asr madhab, and manual offsets are configurable.
+- **Appearance** includes light, dark, and system themes, accent presets, a custom accent, and an optional two-color gradient. The searchable language picker offers 30 choices. Arabic, Persian, and Urdu mirror the layout. Some detailed screens and native notifications remain in English.
+- **Reminders** support per-prayer before, on-time, and after settings and continue when the app is minimized or in the tray. About links to available releases. Prayer completion history appears in Statistics.
+- **Automation** uses the JSON CLI and MCP server. See the [AX guide](docs/AX.md) for the supported tools.
 
 ---
 
@@ -51,7 +35,7 @@
 | Rust workspace (`core` + `src-tauri` + AX binaries) | Backend logic, native shell, CLI, and MCP |
 | Tauri 2                                       | Desktop application framework          |
 | Svelte 5 + SvelteKit + Vite                   | Frontend UI                            |
-| Bun (recommended)                             | Package manager & build tool           |
+| Node.js and npm                               | Frontend tools and desktop build hooks |
 
 ---
 
@@ -63,7 +47,7 @@ NanoPrayer/
 ├── cli/                   # JSON CLI for agents and automation
 ├── mcp/                   # MCP server for agent hosts
 ├── agents/                # Agent skills and profiles
-├── docs/                  # AX and integration documentation
+├── docs/                  # Release history, QA, and integration guides
 ├── src-tauri/             # Tauri backend (commands, scheduler, tray, audio)
 ├── src/                   # SvelteKit frontend routes + components
 ├── static/                # Web/static assets (banner, favicon)
@@ -79,38 +63,33 @@ NanoPrayer/
 
 ### Prerequisites
 
-- **Rust toolchain** with `cargo` in `PATH`
-- **Bun** (`https://bun.sh`) or npm
+- **Rust MSVC toolchain** with `cargo` in `PATH`
+- **Node.js and npm** for the desktop build hooks
 - **Windows WebView2 runtime** (for Tauri on Windows)
 
 ### Development
 
 ```bash
 # Install JS dependencies
-bun install
+npm ci
 
 # Run desktop app in dev mode
-bun run tauri:dev
-```
-
-Using npm:
-
-```bash
-npm install
 npm run tauri:dev
 ```
+
+Bun can also run the package scripts. Tauri's build hooks use npm.
 
 ### Build
 
 ```bash
 # Frontend production build
-bun run build
+npm run build
 
-# Frontend, Rust workspace, and Electron TypeScript checks
-bun run build:all
+# Rust workspace tests
+cargo test --workspace --locked
 
 # Desktop release build
-bun run tauri:build
+npm run tauri:build
 ```
 
 Installers are generated under:
@@ -132,8 +111,6 @@ bun run prune:target
 # Or build and prune in one command
 bun run tauri:build:compact
 
-# Or run frontend/Rust/Electron checks and prune target
-bun run build:all:compact
 ```
 
 Manual options:
@@ -182,6 +159,11 @@ bun run tauri:dev
 - 📋 Release history: [`CHANGELOG.md`](CHANGELOG.md)
 - ⚙️ Desktop app config: [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json)
 - 🚀 Release automation: [`.github/workflows/release.yml`](.github/workflows/release.yml)
+- Windows UI, package, and gaming checks: [Testing and profiling](docs/TESTING-AND-PROFILING.md)
+- Visual design and measured WebView results: [Design and performance review](docs/DESIGN-AND-PERFORMANCE.md)
+- Proposed next prerelease: [v0.1.7 runbook](docs/PRERELEASE-0.1.7.md)
+- Patch notes for previous releases: [Release history](docs/RELEASE-HISTORY.md)
+- Timing, calendar, and desktop follow-up: [Rust desktop plan](docs/RUST-DESKTOP-PLAN.md)
 
 ---
 

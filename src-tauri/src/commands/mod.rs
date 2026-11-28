@@ -44,8 +44,9 @@ pub struct PrayerTimesResponse {
     pub isha: String,
     pub current_prayer: Option<String>,
     pub next_prayer: Option<String>,
+    pub next_prayer_time: Option<String>,
+    pub next_prayer_is_listed: bool,
     pub minutes_to_next: Option<i32>,
-    pub qibla_direction: f64,
 }
 
 #[tauri::command]
@@ -68,27 +69,23 @@ pub async fn get_prayer_times(
         (21.4225, 39.8262, Some("Makkah".to_string()))
     };
 
-    let tz = if latitude.is_some() && longitude.is_some() {
-        // Explicit coords: no city timezone unless current location matches.
-        config.effective_timezone()
-    } else {
-        config.effective_timezone()
-    };
-    let calc = PrayerCalculator::new()
-        .with_method(config.effective_calculation_method())
-        .with_madhab(config.asr_madhab)
-        .with_high_latitude_rule(config.high_latitude_rule)
-        .with_adjustments(config.prayer_adjustments)
-        .with_timezone(tz);
+    let calc = crate::calendar::calculator(&config);
 
     let times = calc
         .calculate_today(lat, lng, name)
         .map_err(|e| e.to_string())?;
-    let qibla = QiblaDirection::calculate(lat, lng)
-        .map(|q| q.degrees_from_north)
-        .unwrap_or(0.0);
 
-    Ok(PrayerTimesResponse {
+    Ok(prayer_response(&calc, times))
+}
+
+pub(crate) fn prayer_response(calc: &PrayerCalculator, times: PrayerTimes) -> PrayerTimesResponse {
+    let next_prayer_is_listed = times
+        .next_prayer
+        .and_then(|prayer| times.get_time(prayer))
+        .is_some_and(|row| Some(row.time_utc) == times.next_prayer_time_utc);
+    PrayerTimesResponse {
+        next_prayer_is_listed,
+        next_prayer_time: times.next_prayer_time_utc.map(|time| calc.format_prayer_hm(time)),
         fajr: times
             .get_time(Prayer::Fajr)
             .map(|t| calc.format_prayer_hm(t.time_utc))
@@ -118,92 +115,7 @@ pub async fn get_prayer_times(
         minutes_to_next: times.minutes_to_next,
         date: times.date.to_string(),
         location_name: times.location_name,
-        qibla_direction: qibla,
-    })
-}
-
-#[tauri::command]
-pub async fn get_monthly_prayer_times(
-    state: State<'_, AppState>,
-    year: i32,
-    month: u32,
-) -> std::result::Result<Vec<PrayerTimesResponse>, String> {
-    let config = state.config.lock().map_err(|e| e.to_string())?;
-
-    let (lat, lng, name) = if let Some(loc) = config.current_location() {
-        (
-            loc.coordinates.latitude,
-            loc.coordinates.longitude,
-            Some(loc.name.clone()),
-        )
-    } else {
-        (21.4225, 39.8262, Some("Makkah".to_string()))
-    };
-
-    let calc = PrayerCalculator::new()
-        .with_method(config.effective_calculation_method())
-        .with_madhab(config.asr_madhab)
-        .with_high_latitude_rule(config.high_latitude_rule)
-        .with_adjustments(config.prayer_adjustments)
-        .with_timezone(config.effective_timezone());
-
-    let mut responses = Vec::new();
-    let qibla = QiblaDirection::calculate(lat, lng)
-        .map(|q| q.degrees_from_north)
-        .unwrap_or(0.0);
-
-    let start_date = chrono::NaiveDate::from_ymd_opt(year, month, 1).ok_or("Invalid date")?;
-    let next_month = if month == 12 {
-        chrono::NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        chrono::NaiveDate::from_ymd_opt(year, month + 1, 1)
     }
-    .ok_or_else(|| format!("Invalid year/month: {}-{}", year, month))?;
-
-    let days = next_month.signed_duration_since(start_date).num_days();
-
-    for i in 0..days {
-        let date = start_date + chrono::Duration::days(i);
-        match calc.calculate(date, lat, lng, name.clone()) {
-            Ok(times) => {
-                responses.push(PrayerTimesResponse {
-                    fajr: times
-                        .get_time(Prayer::Fajr)
-                        .map(|t| calc.format_prayer_hm(t.time_utc))
-                        .unwrap_or_default(),
-                    sunrise: times
-                        .get_time(Prayer::Sunrise)
-                        .map(|t| calc.format_prayer_hm(t.time_utc))
-                        .unwrap_or_default(),
-                    dhuhr: times
-                        .get_time(Prayer::Dhuhr)
-                        .map(|t| calc.format_prayer_hm(t.time_utc))
-                        .unwrap_or_default(),
-                    asr: times
-                        .get_time(Prayer::Asr)
-                        .map(|t| calc.format_prayer_hm(t.time_utc))
-                        .unwrap_or_default(),
-                    maghrib: times
-                        .get_time(Prayer::Maghrib)
-                        .map(|t| calc.format_prayer_hm(t.time_utc))
-                        .unwrap_or_default(),
-                    isha: times
-                        .get_time(Prayer::Isha)
-                        .map(|t| calc.format_prayer_hm(t.time_utc))
-                        .unwrap_or_default(),
-                    current_prayer: None,
-                    next_prayer: None,
-                    minutes_to_next: None,
-                    date: times.date.to_string(),
-                    location_name: times.location_name.clone(),
-                    qibla_direction: qibla,
-                });
-            }
-            Err(e) => tracing::error!("Failed to calc for {}: {}", date, e),
-        }
-    }
-
-    Ok(responses)
 }
 
 #[tauri::command]
@@ -222,11 +134,7 @@ pub async fn play_adhan(
         }
         state.inner().0.play_file(path, volume)?;
     } else {
-        let bytes = if is_fajr.unwrap_or(false) {
-            include_bytes!("../../assets/adhan_fajr.mp3").as_slice()
-        } else {
-            include_bytes!("../../assets/adhan.mp3").as_slice()
-        };
+        let bytes = crate::audio::default_adhan_bytes(is_fajr.unwrap_or(false));
         state.inner().0.play_embedded(bytes, volume)?;
     }
 
@@ -456,12 +364,7 @@ fn build_day_statistics(
         (21.4225, 39.8262)
     };
 
-    let calc = PrayerCalculator::new()
-        .with_method(config.effective_calculation_method())
-        .with_madhab(config.asr_madhab)
-        .with_high_latitude_rule(config.high_latitude_rule)
-        .with_adjustments(config.prayer_adjustments)
-        .with_timezone(config.effective_timezone());
+    let calc = crate::calendar::calculator(config);
 
     let mut stats = BTreeMap::new();
     let mut date = start;
@@ -696,26 +599,6 @@ pub async fn resume_audio(state: State<'_, AudioState>) -> std::result::Result<(
 }
 
 #[derive(Debug, Serialize)]
-pub struct QiblaResponse {
-    pub degrees: f64,
-    pub cardinal: String,
-    pub distance_km: f64,
-}
-
-#[tauri::command]
-pub fn get_qibla_direction(
-    latitude: f64,
-    longitude: f64,
-) -> std::result::Result<QiblaResponse, String> {
-    let qibla = QiblaDirection::calculate(latitude, longitude).map_err(|e| e.to_string())?;
-    Ok(QiblaResponse {
-        degrees: qibla.degrees_from_north,
-        cardinal: qibla.cardinal_direction,
-        distance_km: qibla.distance_km,
-    })
-}
-
-#[derive(Debug, Serialize)]
 pub struct CityResult {
     pub name: String,
     pub country: String,
@@ -775,8 +658,8 @@ pub fn save_config(
 ) -> std::result::Result<(), String> {
     let muted = config.advanced.muted;
     let mut current = state.config.lock().map_err(|e| e.to_string())?;
+    config.save().map_err(|e| e.to_string())?;
     *current = config;
-    current.save().map_err(|e| e.to_string())?;
     drop(current);
     if let Ok(mut m) = state.muted.lock() {
         *m = muted;
@@ -930,7 +813,7 @@ pub fn update_reminder_settings(
     Ok(())
 }
 
-/// Unified update-check result for the About tab (Tauri + Electron shape).
+/// Native update-check result for the About tab.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUpdateCheck {

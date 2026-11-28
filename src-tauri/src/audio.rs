@@ -1,13 +1,14 @@
 use rodio::{Decoder, OutputStream, Sink};
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc::{channel, Sender},
+    mpsc::{channel, RecvTimeoutError, Sender},
     Arc,
 };
 use std::thread;
+use std::time::Duration;
 
 pub enum AudioCommand {
     Play(PathBuf, f32),
@@ -22,6 +23,30 @@ pub struct AudioPlayer {
     alive: Arc<AtomicBool>,
 }
 
+struct Playback {
+    sink: Sink,
+    _stream: OutputStream,
+}
+
+impl Playback {
+    fn start<R>(reader: R, volume: f32, active: &mut Option<Self>) -> Result<(), String>
+    where
+        R: Read + Seek + Send + Sync + 'static,
+    {
+        let source = Decoder::new(reader).map_err(|error| error.to_string())?;
+        *active = None;
+        let (stream, handle) = OutputStream::try_default().map_err(|error| error.to_string())?;
+        let sink = Sink::try_new(&handle).map_err(|error| error.to_string())?;
+        sink.set_volume(volume);
+        sink.append(source);
+        *active = Some(Self {
+            sink,
+            _stream: stream,
+        });
+        Ok(())
+    }
+}
+
 impl AudioPlayer {
     pub fn new() -> Self {
         let (sender, receiver) = channel();
@@ -29,74 +54,58 @@ impl AudioPlayer {
         let alive_clone = Arc::clone(&alive);
 
         thread::spawn(move || {
-            let (_stream, stream_handle) = match OutputStream::try_default() {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::error!("Failed to initialize audio output: {}", e);
-                    alive_clone.store(false, Ordering::SeqCst);
-                    return;
+            let mut active: Option<Playback> = None;
+            loop {
+                if active
+                    .as_ref()
+                    .is_some_and(|playback| playback.sink.empty())
+                {
+                    active = None;
                 }
-            };
 
-            let sink = match Sink::try_new(&stream_handle) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::error!("Failed to create audio sink: {}", e);
-                    alive_clone.store(false, Ordering::SeqCst);
-                    return;
-                }
-            };
+                let command = if active
+                    .as_ref()
+                    .is_some_and(|playback| !playback.sink.is_paused())
+                {
+                    match receiver.recv_timeout(Duration::from_millis(500)) {
+                        Ok(command) => command,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    let Ok(command) = receiver.recv() else { break };
+                    command
+                };
 
-            while let Ok(command) = receiver.recv() {
                 match command {
                     AudioCommand::Play(path, volume) => {
-                        if !sink.empty() {
-                            sink.stop();
+                        let result = File::open(path)
+                            .map_err(|error| error.to_string())
+                            .and_then(|file| {
+                                Playback::start(BufReader::new(file), volume, &mut active)
+                            });
+                        if let Err(error) = result {
+                            tracing::error!("Failed to play audio file: {error}");
                         }
-
-                        sink.set_volume(volume);
-
-                        match File::open(&path) {
-                            Ok(file) => {
-                                let reader = BufReader::new(file);
-                                match Decoder::new(reader) {
-                                    Ok(source) => sink.append(source),
-                                    Err(e) => {
-                                        tracing::error!("Error decoding audio file: {}", e)
-                                    }
-                                }
-                            }
-                            Err(e) => tracing::error!("Error opening audio file: {}", e),
-                        }
-
-                        sink.play();
                     }
                     AudioCommand::PlayEmbedded(bytes, volume) => {
-                        if !sink.empty() {
-                            sink.stop();
+                        if let Err(error) =
+                            Playback::start(std::io::Cursor::new(bytes), volume, &mut active)
+                        {
+                            tracing::error!("Failed to play bundled audio: {error}");
                         }
-
-                        sink.set_volume(volume);
-
-                        let cursor = std::io::Cursor::new(bytes);
-                        match Decoder::new(cursor) {
-                            Ok(source) => sink.append(source),
-                            Err(e) => {
-                                tracing::error!("Error decoding embedded audio: {}", e)
-                            }
-                        }
-
-                        sink.play();
                     }
                     AudioCommand::Pause => {
-                        sink.pause();
+                        if let Some(playback) = &active {
+                            playback.sink.pause();
+                        }
                     }
                     AudioCommand::Resume => {
-                        sink.play();
+                        if let Some(playback) = &active {
+                            playback.sink.play();
+                        }
                     }
-                    AudioCommand::Stop => {
-                        sink.stop();
-                    }
+                    AudioCommand::Stop => active = None,
                 }
             }
 
@@ -164,6 +173,16 @@ impl AudioPlayer {
         if let Err(e) = self.sender.send(AudioCommand::Resume) {
             tracing::error!("Failed to send Resume command to audio thread: {}", e);
         }
+    }
+}
+
+/// Single source of truth for which bundled adhan plays when no custom file is set.
+/// Fajr gets its own recording; every other prayer shares the standard one.
+pub fn default_adhan_bytes(is_fajr: bool) -> &'static [u8] {
+    if is_fajr {
+        include_bytes!("../assets/adhan_fajr.mp3").as_slice()
+    } else {
+        include_bytes!("../assets/adhan.mp3").as_slice()
     }
 }
 

@@ -11,6 +11,8 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
 
     steps:
       - name: Checkout
@@ -26,52 +28,25 @@ jobs:
           workspaces: ". -> target"
           cache-on-failure: true
 
-      - name: Install Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install JS dependencies
-        run: bun install
-
-      - name: Build Tauri app
-        run: bun run tauri:build
-
-      - name: Locate build artifacts
-        shell: pwsh
-        run: |
-          Write-Host "=== Bundle search ==="
-          Get-ChildItem -Path "." -Recurse -Filter "*_setup.exe" -ErrorAction SilentlyContinue | Select-Object FullName
-          Get-ChildItem -Path "." -Recurse -Filter "NanoPrayReminder.exe" -ErrorAction SilentlyContinue | Select-Object FullName
-          Write-Host "=== NSIS dir (workspace root target) ==="
-          Get-ChildItem "target/release/bundle/nsis" -ErrorAction SilentlyContinue
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - name: Build Windows prerelease
+        run: npm run tauri:build -- --ci --no-sign -- --locked -j 1
 
       - name: Collect build artifacts
         id: artifacts
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-
-          # NSIS bundler produces: ProductName_version_arch-setup.exe (hyphen before setup)
-          # Use *setup.exe (no underscore requirement) to match both conventions
-          $setupExe = Get-ChildItem "target/release/bundle/nsis" -Filter "*setup.exe" -ErrorAction SilentlyContinue |
-                      Select-Object -First 1
-          if (-not $setupExe) {
-            $setupExe = Get-ChildItem -Path "." -Recurse -Filter "*setup.exe" -ErrorAction SilentlyContinue |
-                        Select-Object -First 1
+          $tag = $env:RELEASE_TAG
+          $version = node -p "require('./package.json').version"
+          if ($tag -ne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Tag $tag does not match the package version $version"
           }
-
-          # Portable: Cargo package name is nano-pray-reminder, not NanoPrayReminder
-          $portableExe = Get-Item "target/release/nano-pray-reminder.exe" -ErrorAction SilentlyContinue
-          if (-not $portableExe) {
-            $portableExe = Get-ChildItem "target/release" -Filter "*.exe" -ErrorAction SilentlyContinue |
-                           Where-Object { $_.Name -notmatch "setup|uninstall|bun|cargo" } |
-                           Select-Object -First 1
-          }
-
-          Write-Host "Setup exe:    $($setupExe.FullName)"
-          Write-Host "Portable exe: $($portableExe.FullName)"
-
-          if (-not $setupExe)    { Write-Error "Could not find setup exe!";    exit 1 }
-          if (-not $portableExe) { Write-Error "Could not find portable exe!"; exit 1 }
+          $setupExe = Get-Item -LiteralPath "target/release/bundle/nsis/NanoPrayReminder_${version}_x64-setup.exe" -ErrorAction Stop
+          $portableExe = Get-Item -LiteralPath "target/release/nano-pray-reminder.exe" -ErrorAction Stop
 
           $setupName    = "NanoPrayReminder_${tag}_setup.exe"
           $portableName = "NanoPrayReminder_${tag}_portable.exe"
@@ -86,26 +61,21 @@ jobs:
           echo "setup=$setupName"       >> $env:GITHUB_OUTPUT
           echo "portable=$portableName" >> $env:GITHUB_OUTPUT
 
-      - name: Extract release notes from CHANGELOG
-        id: changelog
+      - name: Extract reviewed prerelease notes
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}" -replace "^v", ""
-          $content = Get-Content CHANGELOG.md -Raw
-          # Extract the section for this version
-          $pattern = "(?s)## \[$tag\][^\n]*\n(.+?)(?=\n## \[|\z)"
-          if ($content -match $pattern) {
-            $notes = $matches[1].Trim()
-          } else {
-            $notes = "See CHANGELOG.md for details."
+          $version = $env:RELEASE_TAG -replace '^v', ''
+          $notesPath = "docs/PRERELEASE-$version.md"
+          $notes = Get-Content -LiteralPath $notesPath -Raw
+          if ($notes -notmatch '(?ms)^## Draft release notes[^\S\r\n]*\r?\n(.+?)(?=^## |\z)') {
+            throw "Missing draft release notes in $notesPath"
           }
-          $notes | Set-Content release_notes.txt
-          echo "has_notes=$($notes -ne 'See CHANGELOG.md for details.')" >> $env:GITHUB_OUTPUT
+          $Matches[1].Trim() | Set-Content release_notes.txt -Encoding utf8
 
       - name: Create source archives
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:RELEASE_TAG
           # Create zip archive
           git archive --format=zip -o "Source-code-${tag}.zip" HEAD
           # Create tar.gz archive  
@@ -113,12 +83,25 @@ jobs:
           Write-Host "Created source archives"
           Get-ChildItem "Source-code-*" | Select-Object Name, Length
 
+      - name: Check for an existing release
+        id: existing
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tags = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq '.[].tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check existing releases' }
+          "exists=$($tags -ccontains $env:RELEASE_TAG)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+
       - name: Create GitHub Release
+        if: steps.existing.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          name: "v${{ github.ref_name }}"
+          name: "${{ github.ref_name }} (pre-release)"
           body_path: release_notes.txt
+          draft: true
           prerelease: true
+          fail_on_unmatched_files: true
           files: |
             ${{ steps.artifacts.outputs.setup }}
             ${{ steps.artifacts.outputs.portable }}

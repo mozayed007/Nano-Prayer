@@ -1,140 +1,155 @@
+#Requires -Version 7.0
 <#
 .SYNOPSIS
-  Sample CPU% and WorkingSet for NanoPrayer processes over a soak window.
-
+  Sample a NanoPrayer process and its Windows WebView2 descendants.
 .DESCRIPTION
-  Legitimate resource soak: attaches to running Electron and/or Tauri processes
-  (or launches them), samples every -IntervalSec, writes CSV under -OutDir.
-
-.PARAMETER DurationMin
-  How long to sample (default 15 minutes; use 240+ for full soak).
-
-.PARAMETER IntervalSec
-  Sample period (default 30).
-
-.PARAMETER Launch
-  If set, start Electron and/or Tauri when not already running.
-
-.PARAMETER Target
-  electron | tauri | both (default both)
-
+  Attach to one running build by PID. Write per-process and process-tree
+  rows without launching or stopping the application.
 .EXAMPLE
-  pwsh -File scripts/soak-resources.ps1 -DurationMin 15 -Target electron -Launch
+  pwsh -NoProfile -File ./scripts/soak-resources.ps1 -RootProcessId 1234 -DurationMin 240
 #>
+[CmdletBinding()]
 param(
+  [Parameter(Mandatory)]
+  [ValidateRange(1, 2147483647)]
+  [int]$RootProcessId,
+
+  [ValidateRange(0.01, 10080.0)]
   [double]$DurationMin = 15,
+
+  [ValidateRange(1, 3600)]
   [int]$IntervalSec = 30,
-  [ValidateSet("electron", "tauri", "both")]
-  [string]$Target = "both",
-  [switch]$Launch,
+
   [string]$OutDir = ""
 )
 
 $ErrorActionPreference = "Stop"
-$repoRoot = Split-Path -Parent $PSScriptRoot
+$root = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $RootProcessId" -Property ProcessId, CreationDate, Name
+if (-not $root) {
+  throw "Process $RootProcessId is not running."
+}
 if (-not $OutDir) {
-  $OutDir = Join-Path $repoRoot "profiling-output"
+  $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) "profiling-output"
 }
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$csvPath = Join-Path $OutDir "soak-$stamp.csv"
+$null = New-Item -ItemType Directory -Force -Path $OutDir
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"
+$csvPath = Join-Path $OutDir "soak-$RootProcessId-$stamp.csv"
 
-function Get-NanoProcesses {
-  param([string]$Which)
-  $list = @()
-  if ($Which -eq "electron" -or $Which -eq "both") {
-    $list += Get-Process -Name "electron","NanoPrayReminder-Electron*" -ErrorAction SilentlyContinue
-  }
-  if ($Which -eq "tauri" -or $Which -eq "both") {
-    $list += Get-Process -Name "nano-pray-reminder","NanoPrayReminder" -ErrorAction SilentlyContinue
-  }
-  $list | Where-Object { $_ } | Sort-Object Id -Unique
-}
+function Get-ProcessTree {
+  param(
+    [object[]]$Snapshot,
+    [uint32]$RootId
+  )
 
-function Start-TargetsIfNeeded {
-  param([string]$Which)
-  $running = Get-NanoProcesses -Which $Which
-  if ($running) { return }
-
-  if ($Which -eq "electron" -or $Which -eq "both") {
-    $mainJs = Join-Path $repoRoot "electron-app\dist\main.js"
-    $electronExe = Join-Path $repoRoot "electron-app\node_modules\electron\dist\electron.exe"
-    if (-not (Test-Path $mainJs)) {
-      Write-Host "Building electron main..."
-      Push-Location (Join-Path $repoRoot "electron-app"); npm run build; Pop-Location
+  $childrenByParent = @{}
+  foreach ($entry in $Snapshot) {
+    $parentId = [uint32]$entry.ParentProcessId
+    if (-not $childrenByParent.ContainsKey($parentId)) {
+      $childrenByParent[$parentId] = [System.Collections.Generic.List[object]]::new()
     }
-    if (Test-Path $electronExe) {
-      Write-Host "Launching Electron..."
-      $env:ELECTRON_RENDERER_URL = "http://127.0.0.1:4173"
-      Start-Process -FilePath $electronExe -ArgumentList "." -WorkingDirectory (Join-Path $repoRoot "electron-app") -WindowStyle Minimized
-      Start-Sleep -Seconds 4
-    } else {
-      Write-Warning "electron.exe not found; install electron-app deps first"
-    }
+    $childrenByParent[$parentId].Add($entry)
   }
 
-  if ($Which -eq "tauri" -or $Which -eq "both") {
-    $tauri = Join-Path $repoRoot "target\release\nano-pray-reminder.exe"
-    if (-not (Test-Path $tauri)) {
-      $tauri = Join-Path $repoRoot "target\debug\nano-pray-reminder.exe"
-    }
-    if (Test-Path $tauri) {
-      Write-Host "Launching Tauri: $tauri"
-      Start-Process -FilePath $tauri -WindowStyle Minimized
-      Start-Sleep -Seconds 4
-    } else {
-      Write-Warning "Tauri binary not found. Build with: cargo build -p nano-pray-reminder --release"
+  $pending = [System.Collections.Generic.Queue[object]]::new()
+  $visited = [System.Collections.Generic.HashSet[uint32]]::new()
+  $first = $Snapshot | Where-Object ProcessId -EQ $RootId
+  $pending.Enqueue($first)
+  $null = $visited.Add($RootId)
+  $first
+
+  while ($pending.Count -gt 0) {
+    $parent = $pending.Dequeue()
+    $parentId = [uint32]$parent.ProcessId
+    foreach ($entry in $childrenByParent[$parentId]) {
+      $entryId = [uint32]$entry.ProcessId
+      if ($entry.CreationDate -ge $parent.CreationDate -and $visited.Add($entryId)) {
+        $entry
+        $pending.Enqueue($entry)
+      }
     }
   }
 }
 
-if ($Launch) {
-  Start-TargetsIfNeeded -Which $Target
-}
+$logicalProcessors = [System.Environment]::ProcessorCount
+$currentCpu = @{}
+$lastElapsed = $null
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$duration = [TimeSpan]::FromMinutes($DurationMin)
+Write-Host "Sampling $($root.Name) ($RootProcessId) and its descendants for $DurationMin minute(s)."
 
-$end = (Get-Date).AddMinutes($DurationMin)
-"timestamp,process,pid,cpu_seconds_total,working_set_mb,private_mb,handles" | Set-Content -Path $csvPath -Encoding utf8
-Write-Host "Soak writing to $csvPath until $end (interval ${IntervalSec}s)"
-
-# CPU% approximation via delta ProcessorTime
-$prevCpu = @{}
-
-while ((Get-Date) -lt $end) {
-  $procs = Get-NanoProcesses -Which $Target
-  if (-not $procs) {
-    Write-Warning "No matching processes; waiting..."
+do {
+  $snapshot = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate, Name)
+  $rootSample = $snapshot | Where-Object ProcessId -EQ $RootProcessId
+  if (-not $rootSample -or $rootSample.CreationDate -ne $root.CreationDate) {
+    Write-Warning "The selected process exited. Sampling ended."
+    break
   }
-  foreach ($p in $procs) {
-    try {
-      $p.Refresh()
-      $cpu = $p.TotalProcessorTime.TotalSeconds
-      $prev = $prevCpu[$p.Id]
-      $deltaCpu = if ($null -ne $prev) { [math]::Round($cpu - $prev, 3) } else { 0 }
-      $prevCpu[$p.Id] = $cpu
-      $ws = [math]::Round($p.WorkingSet64 / 1MB, 2)
-      $priv = [math]::Round($p.PrivateMemorySize64 / 1MB, 2)
-      $line = "{0},{1},{2},{3},{4},{5},{6}" -f `
-        (Get-Date -Format "o"), $p.ProcessName, $p.Id, $deltaCpu, $ws, $priv, $p.HandleCount
-      Add-Content -Path $csvPath -Value $line
-      Write-Host $line
-    } catch {
-      Write-Warning "Sample failed for pid $($p.Id): $_"
+
+  $lastCpu = $currentCpu
+  $currentCpu = @{}
+  $elapsed = $clock.Elapsed.TotalSeconds
+  $timestamp = [DateTimeOffset]::UtcNow.ToString("o")
+  $interval = if ($null -ne $lastElapsed) { $elapsed - $lastElapsed }
+  $lastElapsed = $elapsed
+  $rows = @(
+    foreach ($entry in (Get-ProcessTree -Snapshot $snapshot -RootId $RootProcessId)) {
+      try {
+        $process = Get-Process -Id $entry.ProcessId -ErrorAction Stop
+        $identity = "$($entry.ProcessId):$($entry.CreationDate.Ticks)"
+        $cpuSeconds = $process.TotalProcessorTime.TotalSeconds
+        $currentCpu[$identity] = $cpuSeconds
+        $cpuPercent = if ($interval -gt 0 -and $lastCpu.ContainsKey($identity)) {
+          [math]::Round(100 * ($cpuSeconds - $lastCpu[$identity]) / ($interval * $logicalProcessors), 4)
+        }
+        [pscustomobject]@{
+          timestamp_utc = $timestamp
+          scope = "process"
+          root_pid = $RootProcessId
+          process_name = $entry.Name
+          process_id = $entry.ProcessId
+          parent_process_id = $entry.ParentProcessId
+          cpu_percent_of_host = $cpuPercent
+          private_mib = [math]::Round($process.PrivateMemorySize64 / 1MB, 2)
+          working_set_mib = [math]::Round($process.WorkingSet64 / 1MB, 2)
+          handles = $process.HandleCount
+          process_count = 1
+          cpu_sampled_process_count = [int]($null -ne $cpuPercent)
+        }
+      } catch [Microsoft.PowerShell.Commands.ProcessCommandException] {
+        # A child can exit between the process-tree snapshot and the counter read.
+        Write-Verbose "Process $($entry.ProcessId) exited before sampling."
+      } catch [System.InvalidOperationException] {
+        Write-Verbose "Counters unavailable for process $($entry.ProcessId)."
+      } catch [System.ComponentModel.Win32Exception] {
+        Write-Verbose "Counters unavailable for process $($entry.ProcessId)."
+      }
     }
-  }
-  Start-Sleep -Seconds $IntervalSec
-}
+  )
 
-# Summary
-Write-Host "`n=== Soak summary ==="
-$rows = Import-Csv $csvPath
-if ($rows) {
-  $byProc = $rows | Group-Object process
-  foreach ($g in $byProc) {
-    $ws = $g.Group | ForEach-Object { [double]$_.working_set_mb }
-    $cpu = $g.Group | ForEach-Object { [double]$_.cpu_seconds_total }
-    "Process=$($g.Name) samples=$($g.Count) ws_min=$([math]::Round(($ws | Measure-Object -Minimum).Minimum,2)) ws_max=$([math]::Round(($ws | Measure-Object -Maximum).Maximum,2)) ws_avg=$([math]::Round(($ws | Measure-Object -Average).Average,2)) cpu_delta_sum=$([math]::Round(($cpu | Measure-Object -Sum).Sum,2))"
+  $cpuRows = @($rows | Where-Object { $_.cpu_sampled_process_count -eq 1 })
+  $total = [pscustomobject]@{
+    timestamp_utc = $timestamp
+    scope = "tree"
+    root_pid = $RootProcessId
+    process_name = $root.Name
+    process_id = $null
+    parent_process_id = $null
+    cpu_percent_of_host = if ($cpuRows.Count) { [math]::Round(($cpuRows | Measure-Object -Property cpu_percent_of_host -Sum).Sum, 4) }
+    private_mib = [math]::Round(($rows | Measure-Object -Property private_mib -Sum).Sum, 2)
+    working_set_mib = [math]::Round(($rows | Measure-Object -Property working_set_mib -Sum).Sum, 2)
+    handles = ($rows | Measure-Object -Property handles -Sum).Sum
+    process_count = $rows.Count
+    cpu_sampled_process_count = $cpuRows.Count
   }
+  @($total) + $rows | Export-Csv -LiteralPath $csvPath -NoTypeInformation -Append
+
+  $remainingMs = ($duration - $clock.Elapsed).TotalMilliseconds
+  if ($remainingMs -gt 0) {
+    Start-Sleep -Milliseconds ([int][math]::Min($IntervalSec * 1000, $remainingMs))
+  }
+} while ($clock.Elapsed -lt $duration)
+
+if (-not (Test-Path -LiteralPath $csvPath)) {
+  throw "No samples were captured."
 }
 Write-Host "CSV: $csvPath"
-# Exit 0 always – analysis is offline; CI can gate on ws_max growth later
-exit 0

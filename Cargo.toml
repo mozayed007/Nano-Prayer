@@ -6,9 +6,10 @@ members = [
     "mcp",
     "src-tauri",
 ]
+exclude = ["vendor/salah"]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 authors = ["Muhammad Z. Ahmed"]
 license = "MIT"
@@ -17,8 +18,8 @@ description = "A modern, lightweight Islamic prayer time reminder app built with
 readme = "README.md"
 
 [workspace.dependencies]
-# Prayer calculation
-salah = "0.7"
+# Prayer calculation with fallible solar events and UTC midnight rollover.
+salah = { path = "vendor/salah", version = "0.7.6" }
 
 # Date/Time
 chrono = { version = "0.4", features = ["serde"] }

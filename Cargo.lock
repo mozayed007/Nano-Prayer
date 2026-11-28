@@ -2466,7 +2466,7 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-cli"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "chrono",
  "nano-pray-core",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2494,7 +2494,7 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-mcp"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "chrono",
  "nano-pray-core",
@@ -2504,9 +2504,10 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-reminder"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "chrono",
+ "iana-time-zone",
  "nano-pray-core",
  "reqwest 0.12.28",
  "rodio",
@@ -3963,8 +3964,6 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "salah"
 version = "0.7.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04af71d94fdd3fb168cac15a85b2cc89ef8a3518206294cdb4bb923a885c5738"
 dependencies = [
  "chrono",
 ]

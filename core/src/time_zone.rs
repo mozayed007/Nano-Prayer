@@ -1,6 +1,6 @@
 //! Location timezone helpers with DST / summer-time awareness via `chrono-tz`.
 
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, Timelike, Utc};
 use chrono_tz::Tz;
 
 /// Parse an IANA zone name (e.g. `Africa/Cairo`, `Europe/London`). Returns `None` if invalid.
@@ -41,22 +41,11 @@ pub fn hour_in_zone(utc: DateTime<Utc>, tz: Option<Tz>) -> u32 {
     }
 }
 
-/// Convert UTC to a `DateTime<Local>` that preserves the **wall clock** of the city zone
-/// when possible (for APIs that still expose `DateTime<Local>`). Prefer `time_utc` + `format_hm`
-/// for countdowns and display.
-pub fn wall_local_from_utc(utc: DateTime<Utc>, tz: Option<Tz>) -> DateTime<Local> {
+/// Convert UTC to the location wall clock and retain its UTC offset at that instant.
+pub fn wall_time_from_utc(utc: DateTime<Utc>, tz: Option<Tz>) -> DateTime<FixedOffset> {
     match tz {
-        Some(tz) => {
-            let in_tz = utc.with_timezone(&tz);
-            let naive = in_tz.naive_local();
-            // Interpret that wall time as system Local (display fields only).
-            // Countdowns must use `time_utc`, not this value.
-            Local
-                .from_local_datetime(&naive)
-                .single()
-                .unwrap_or_else(|| utc.with_timezone(&Local))
-        }
-        None => utc.with_timezone(&Local),
+        Some(tz) => utc.with_timezone(&tz).fixed_offset(),
+        None => utc.with_timezone(&Local).fixed_offset(),
     }
 }
 

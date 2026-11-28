@@ -2,10 +2,15 @@
   import { onDestroy, onMount } from "svelte";
   import { invoke, openDialog, setAutostart } from "$lib/desktop/api";
   import { fade } from "svelte/transition";
-  import { clockFormat, theme, visualMode } from "$lib/stores";
+  import { syncDesktopConfig, t, theme } from "$lib/stores";
+  import { defaultAccent, defaultGradient, themeColor } from "$lib/appearance";
+  import { normalizeLanguage, type Language } from "$lib/locales";
+  import AppearancePalette from "$lib/components/AppearancePalette.svelte";
+  import LanguagePicker from "$lib/components/LanguagePicker.svelte";
   import type { AppConfig, SavedLocation, VisualMode } from "$lib/types";
 
   let config = $state<AppConfig | null>(null);
+  let selectedLanguage = $state<Language>("en");
   let activeTab = $state("location");
   let loading = $state(true);
   let saveStatus = $state("");
@@ -14,15 +19,12 @@
   let searchQuery = $state("");
   let searchResults = $state<any[]>([]);
   let searching = $state(false);
+  let locating = $state(false);
+  let detectionMessage = $state("");
+  let detectionFailed = $state(false);
 
-  const tabs = [
-    { id: "location", label: "Location" },
-    { id: "calculation", label: "Calculation" },
-    { id: "reminders", label: "Reminders" },
-    { id: "appearance", label: "Appearance" },
-    { id: "audio", label: "Audio" },
-    { id: "advanced", label: "Advanced" },
-  ];
+  const tabs = ["location", "calculation", "reminders", "appearance", "audio", "advanced"] as const;
+  const themes = ["system", "light", "dark"] as const;
 
   const calculationMethods = [
     "MuslimWorldLeague",
@@ -68,8 +70,7 @@
     // Check if running in desktop environment
     if (
       typeof window !== "undefined" &&
-      !("__TAURI_INTERNALS__" in window) &&
-      !("electronAPI" in window)
+      !("__TAURI_INTERNALS__" in window)
     ) {
       console.error("Desktop API not available.");
       loading = false;
@@ -78,6 +79,14 @@
     try {
       config = await invoke<AppConfig>("get_config");
       if (config) {
+        selectedLanguage = normalizeLanguage(config.appearance.language);
+        config.appearance.accent_color = themeColor(config.appearance.accent_color, defaultAccent);
+        const gradient = config.appearance.panel_gradient;
+        config.appearance.panel_gradient = {
+          enabled: gradient?.enabled === true,
+          start_color: themeColor(gradient?.start_color, defaultGradient.start_color),
+          end_color: themeColor(gradient?.end_color, defaultGradient.end_color),
+        };
         for (const prayer of prayerOrder) {
           if (!(prayer in config.reminders)) {
             config.reminders[prayer] = createDefaultReminder();
@@ -86,8 +95,15 @@
         if (!config.appearance.visual_mode) {
           config.appearance.visual_mode = "performance";
         }
-        config.appearance.animations_enabled =
-          config.appearance.visual_mode === "glass";
+        if (!("qiyam" in config.reminders)) {
+          config.reminders.qiyam = {
+            ...createDefaultReminder(),
+            enabled: false,
+            before_enabled: false,
+            after_enabled: false,
+            play_adhan: false,
+          };
+        }
         for (const settings of Object.values(config.reminders)) {
           if (settings.before_enabled === undefined) {
             settings.before_enabled = true;
@@ -117,6 +133,7 @@
   async function saveConfig() {
     if (!config) return;
     try {
+      config.appearance.language = selectedLanguage;
       await invoke("save_config", { config });
 
       // Handle autostart
@@ -131,17 +148,33 @@
       }
 
       // Sync stores
-      $clockFormat = config.appearance.clock_format;
-      $theme = config.appearance.theme;
-      const mode: VisualMode =
-        config.appearance.visual_mode === "glass" ? "glass" : "performance";
-      config.appearance.visual_mode = mode;
-      config.appearance.animations_enabled = mode === "glass";
-      visualMode.set(mode);
-      saveStatus = "Saved successfully!";
+      syncDesktopConfig(config);
+      saveStatus = $t("saved");
       setTimeout(() => (saveStatus = ""), 3000);
     } catch (e) {
       saveStatus = "Error saving: " + e;
+    }
+  }
+
+  async function detectLocation() {
+    if (!config || locating) return;
+    locating = true;
+    detectionMessage = "";
+    detectionFailed = false;
+    try {
+      const saved = await invoke<AppConfig>("detect_location");
+      const location = saved.locations[saved.current_location_index];
+      const index = config.locations.findIndex((entry) => entry.id === location.id);
+      if (index < 0) config.locations.push(location);
+      else config.locations[index] = location;
+      config.current_location_index = index < 0 ? config.locations.length - 1 : index;
+      syncDesktopConfig(saved);
+      detectionMessage = location.name + " · " + location.timezone;
+    } catch (error) {
+      detectionMessage = String(error);
+      detectionFailed = true;
+    } finally {
+      locating = false;
     }
   }
 
@@ -185,7 +218,7 @@
     alignBusy = true;
     alignStatus = "";
     try {
-      // Prefer online authority (Aladhan) via desktop command; Electron fetches if fields omitted.
+      // Prefer online authority (Aladhan) via desktop command.
       const result = await invoke<{
         offset: number;
         observed: string;
@@ -324,11 +357,12 @@
       await invoke("stop_audio").catch(() => {});
 
       const settings = config.reminders[prayer];
-      await invoke("play_adhan", {
+      const audio = {
         customPath: settings?.custom_sound ?? null,
         volume: config.audio.global_volume,
-        isFajr: prayer === "fajr",
-      });
+      };
+      if (prayer === "qiyam") await invoke("play_reminder_sound", audio);
+      else await invoke("play_adhan", { ...audio, isFajr: prayer === "fajr" });
 
       previewingPrayer = prayer;
       previewPaused = false;
@@ -423,43 +457,22 @@
 </script>
 
 <svelte:head>
-  <title>Settings - NanoPrayer</title>
+  <title>{$t("settings")} · NanoPrayer</title>
 </svelte:head>
 
 <div
-  class="settings-shell h-full min-h-0 bg-transparent text-[var(--text-main)] p-2 sm:p-4 md:p-6 flex flex-col pt-1 md:pt-2 overflow-hidden"
+  class="settings-shell h-full min-h-0 text-[var(--text-main)] flex flex-col overflow-hidden"
   in:fade={{ duration: 400 }}
 >
   <div class="settings-frame mx-auto w-full h-full flex flex-col overflow-hidden">
     <header
       class="flex flex-col md:flex-row md:items-center justify-between gap-2 md:gap-4 mb-3 md:mb-6 relative flex-shrink-0"
     >
-      <!-- Subtle glow under title -->
-      <div
-        class="absolute left-0 top-0 w-[150%] aspect-square max-w-[300px] bg-[radial-gradient(circle,rgba(255,255,255,0.05)_0%,transparent_70%)] rounded-full pointer-events-none -translate-x-1/2 -translate-y-1/2"
-      ></div>
-      <div class="flex items-center gap-3 sm:gap-4 z-10">
-        <a
-          href="/"
-          class="text-[var(--text-muted)] hover:text-[var(--text-main)] transition flex items-center gap-2 bg-[var(--surface-bg)] px-4 py-2 rounded-xl border border-[var(--glass-border)] hover:bg-[var(--text-main)]/10"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"><path d="m15 18-6-6 6-6" /></svg
-          >
-          Back
-        </a>
+      <div>
         <h1
-          class="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-main)] drop-shadow-lg"
+          class="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-main)]"
         >
-          Settings
+          {$t("settings")}
         </h1>
       </div>
 
@@ -473,7 +486,7 @@
         <button
           type="button"
           onclick={saveConfig}
-          class="bg-blue-600 hover:bg-blue-500 shadow-[0_0_20px_rgba(37,99,235,0.4)] text-white px-6 py-2.5 rounded-xl font-medium transition flex items-center gap-2 border border-blue-400/30 w-full sm:w-auto justify-center"
+          class="bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-[var(--on-accent)] px-6 py-2.5 rounded-xl font-medium transition flex items-center gap-2 w-full sm:w-auto justify-center"
         >
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -491,7 +504,7 @@
               points="7 3 7 8 15 8"
             /></svg
           >
-          Save
+          {$t("save")}
         </button>
       </div>
     </header>
@@ -500,45 +513,32 @@
       <div
         class="flex items-center justify-center min-h-[260px] h-[40vh] glass-card rounded-3xl"
       >
-        <div class="flex flex-col items-center gap-4">
-          <div
-            class="w-10 h-10 border-4 border-blue-500/30 border-t-blue-500 rounded-full animate-spin"
-          ></div>
-          <div
-            class="text-xl font-medium text-[var(--text-muted)] animate-pulse"
-          >
-            Loading settings...
-          </div>
-        </div>
+        <p role="status" class="text-[var(--text-muted)]">Loading settings…</p>
       </div>
     {:else if config}
       <div
-        class="glass-card rounded-3xl overflow-hidden flex flex-col md:flex-row flex-1 shadow-2xl relative min-h-0"
+        class="glass-card overflow-hidden flex flex-col md:flex-row flex-1 min-h-0"
       >
-        <div
-          class="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent pointer-events-none"
-        ></div>
-
         <!-- Sidebar Tabs -->
         <div
-          class="settings-tabs md:w-60 lg:w-64 bg-black/10 p-2 sm:p-3 md:p-4 flex md:flex-col gap-1 md:gap-2 border-b md:border-b-0 md:border-r border-white/10 relative z-10 overflow-x-auto md:overflow-x-visible flex-shrink-0"
+          class="settings-tabs md:w-44 bg-[var(--surface-raised)] p-2 sm:p-3 md:p-4 flex md:flex-col gap-1 md:gap-2 border-b md:border-b-0 md:border-e border-[var(--hairline)] relative z-10 overflow-x-auto md:overflow-x-visible flex-shrink-0"
         >
           {#each tabs as tab}
             <button
               type="button"
-              class="text-left px-4 py-2.5 md:py-3 rounded-xl transition-all duration-300 flex items-center gap-2.5 whitespace-nowrap {activeTab ===
-              tab.id
-                ? 'bg-[var(--text-main)]/10 text-[var(--text-main)] font-semibold shadow-[0_0_15px_var(--glass-shadow)] border border-[var(--glass-border)] md:translate-x-1'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/5 border border-transparent md:hover:translate-x-1'}"
-              onclick={() => (activeTab = tab.id)}
+              class="text-start px-4 py-2.5 md:py-3 rounded-lg transition-colors flex items-center gap-2.5 whitespace-nowrap {activeTab ===
+              tab
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold border border-[var(--accent-border)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/5 border border-transparent'}"
+              onclick={() => (activeTab = tab)}
             >
               <div
                 class="w-1.5 h-1.5 rounded-full transition-colors {activeTab ===
-                tab.id
-                  ? 'bg-blue-400 shadow-[0_0_8px_rgba(96,165,250,0.8)]'
+                tab
+                  ? 'bg-[var(--accent)]'
                   : 'bg-transparent'}"
               ></div>
-              {tab.label}
+              {$t(tab)}
             </button>
           {/each}
         </div>
@@ -549,14 +549,21 @@
         >
           {#if activeTab === "location"}
             <div in:fade={{ duration: 200 }}>
-              <h2 class="text-xl font-bold mb-6 flex items-center gap-2">
-                <span class="text-2xl">📍</span> Locations
-              </h2>
+              <h2 class="text-xl font-bold mb-4">{$t("location")}</h2>
+              <div class="mb-6 flex flex-wrap items-center gap-3">
+                <button type="button" class="quiet-button" onclick={detectLocation} disabled={locating}>
+                  {locating ? $t("detectingLocation") : $t("detectLocation")}
+                </button>
+                <p role="status" class="text-sm {detectionFailed ? 'text-red-400' : 'text-[var(--text-muted)]'}" dir="auto">{detectionMessage}</p>
+              </div>
+              <p class="mb-4 text-sm text-[var(--text-muted)]">
+                Your location’s time zone applies summer-time changes automatically.
+              </p>
 
               <div class="mb-8 space-y-4">
                 {#if config.locations.length === 0}
                   <div
-                    class="text-[var(--text-muted)] italic p-8 border border-dashed border-white/10 rounded-xl text-center bg-white/5"
+                    class="text-[var(--text-muted)] italic p-8 border border-dashed border-[var(--hairline)] rounded-xl text-center bg-[var(--surface-raised)]"
                   >
                     No locations added yet. Search below to add one.
                   </div>
@@ -565,19 +572,19 @@
                     <div
                       class="flex items-center justify-between p-4 rounded-xl transition border group {config.current_location_index ===
                       i
-                        ? 'bg-blue-500/10 border-blue-500/50 shadow-[0_0_15px_rgba(59,130,246,0.1)]'
-                        : 'bg-white/5 border-white/5 hover:border-white/20'}"
+                        ? 'bg-[var(--accent-soft)] border-[var(--accent-border)]'
+                        : 'bg-[var(--surface-raised)] border-[var(--hairline)] hover:border-[var(--text-main)]/20'}"
                     >
                       <button
                         type="button"
-                        class="flex-1 text-left"
+                        class="flex-1 text-start"
                         onclick={() => (config!.current_location_index = i)}
                       >
                         <div class="flex items-center gap-2">
                           <span class="font-medium text-lg">{loc.name}</span>
                           {#if config.current_location_index === i}
                             <span
-                              class="text-xs bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full border border-blue-500/30"
+                              class="text-xs bg-[var(--accent-soft)] text-[var(--accent)] px-2 py-0.5 rounded-full border border-[var(--accent-border)]"
                               >Active</span
                             >
                           {/if}
@@ -594,7 +601,7 @@
                       </button>
                       <button
                         type="button"
-                        class="text-white/30 hover:text-red-400 p-2 transition opacity-70 md:opacity-0 md:group-hover:opacity-100"
+                        class="text-[var(--text-main)]/30 hover:text-red-500 p-2 transition opacity-70 md:opacity-0 md:group-hover:opacity-100"
                         onclick={() => removeLocation(i)}
                         aria-label="Remove location"
                         title="Remove Location"
@@ -625,14 +632,14 @@
                   type="text"
                   bind:value={searchQuery}
                   placeholder="Search city (e.g. London, Mecca)..."
-                  class="flex-1 bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-4 py-3 text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:border-blue-500 transition focus:bg-[var(--text-main)]/5"
+                  class="flex-1 bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-4 py-3 text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] transition focus:bg-[var(--text-main)]/5"
                   onkeydown={(e) => e.key === "Enter" && searchCity()}
                 />
                 <button
                   type="button"
                   onclick={searchCity}
                   disabled={searching || searchQuery.length < 3}
-                  class="bg-blue-600/80 hover:bg-blue-600 disabled:opacity-50 px-6 py-2 rounded-lg transition font-medium min-w-[100px] w-full sm:w-auto"
+                  class="bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-[var(--on-accent)] disabled:opacity-50 px-6 py-2 rounded-lg transition font-medium min-w-[100px] w-full sm:w-auto"
                 >
                   {searching ? "..." : "Search"}
                 </button>
@@ -640,17 +647,17 @@
 
               {#if searchResults.length > 0}
                 <div
-                  class="bg-black/40 rounded-xl overflow-hidden border border-white/10 max-h-60 overflow-y-auto shadow-xl"
+                  class="bg-[var(--surface-bg)] rounded-xl overflow-hidden border border-[var(--glass-border)] max-h-60 overflow-y-auto shadow-xl"
                 >
                   {#each searchResults as city}
                     <button
                       type="button"
-                      class="w-full text-left px-4 py-3 hover:bg-white/10 transition border-b border-white/5 last:border-0 flex justify-between items-center group"
+                      class="w-full text-start px-4 py-3 hover:bg-[var(--text-main)]/10 transition border-b border-[var(--hairline)] last:border-0 flex justify-between items-center group"
                       onclick={() => addLocation(city)}
                     >
                       <span>{city.name}, {city.country}</span>
                       <span
-                        class="text-blue-400 opacity-0 group-hover:opacity-100 transition text-sm font-medium bg-blue-500/10 px-2 py-1 rounded"
+                        class="text-[var(--accent)] opacity-0 group-hover:opacity-100 transition text-sm font-medium bg-[var(--accent-soft)] px-2 py-1 rounded"
                         >Add +</span
                       >
                     </button>
@@ -661,13 +668,11 @@
           {:else if activeTab === "calculation"}
             <div in:fade={{ duration: 200 }} class="space-y-8">
               <div>
-                <h2 class="text-xl font-bold mb-4 flex items-center gap-2">
-                  <span class="text-2xl">🧮</span> Calculation Method
-                </h2>
+                <h2 class="text-xl font-bold mb-4">Calculation Method</h2>
                 <div class="relative">
                   <select
                     bind:value={config.calculation_method}
-                    class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-4 py-3 text-[var(--text-main)] focus:outline-none focus:border-blue-500 transition appearance-none cursor-pointer hover:bg-[var(--text-main)]/5"
+                    class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-4 py-3 text-[var(--text-main)] focus:outline-none focus:border-[var(--accent)] transition appearance-none cursor-pointer hover:bg-[var(--text-main)]/5"
                   >
                     {#each calculationMethods as method}
                       <option
@@ -679,7 +684,7 @@
                     {/each}
                   </select>
                   <div
-                    class="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-muted)]"
+                    class="absolute end-4 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-muted)]"
                   >
                     ▼
                   </div>
@@ -693,7 +698,7 @@
                     <label
                       class="flex items-center gap-3 p-4 bg-[var(--glass-bg)] rounded-xl border border-[var(--glass-border)] cursor-pointer hover:bg-[var(--text-main)]/5 transition {config.asr_madhab ===
                       madhab
-                        ? 'border-blue-500/50 bg-blue-500/5'
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
                         : ''}"
                     >
                       <div class="relative flex items-center">
@@ -701,7 +706,7 @@
                           type="radio"
                           bind:group={config.asr_madhab}
                           value={madhab}
-                          class="peer appearance-none w-5 h-5 border-2 border-white/30 rounded-full checked:border-blue-500 checked:bg-blue-500 transition-colors"
+                          class="peer appearance-none w-5 h-5 border-2 border-[var(--text-main)]/30 rounded-full checked:border-[var(--accent)] checked:bg-[var(--accent)] transition-colors"
                         />
                         <div
                           class="absolute inset-0 m-auto w-2 h-2 rounded-full bg-white transform scale-0 peer-checked:scale-100 transition-transform"
@@ -722,7 +727,7 @@
                 <div class="relative">
                   <select
                     bind:value={config.high_latitude_rule}
-                    class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-4 py-3 text-[var(--text-main)] focus:outline-none focus:border-blue-500 transition appearance-none cursor-pointer hover:bg-[var(--text-main)]/5"
+                    class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-4 py-3 text-[var(--text-main)] focus:outline-none focus:border-[var(--accent)] transition appearance-none cursor-pointer hover:bg-[var(--text-main)]/5"
                   >
                     {#each highLatitudeRules as rule}
                       <option
@@ -735,7 +740,7 @@
                     {/each}
                   </select>
                   <div
-                    class="absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-muted)]"
+                    class="absolute end-4 top-1/2 -translate-y-1/2 pointer-events-none text-[var(--text-muted)]"
                   >
                     ▼
                   </div>
@@ -766,19 +771,29 @@
                               prayer as keyof typeof config.prayer_adjustments
                             ]
                           }
-                          class="w-full bg-[var(--text-main)]/5 border border-[var(--glass-border)] rounded-lg px-3 py-2 text-[var(--text-main)] text-center focus:border-blue-500 outline-none focus:bg-[var(--text-main)]/10 transition"
+                          class="w-full bg-[var(--text-main)]/5 border border-[var(--glass-border)] rounded-lg px-3 py-2 text-[var(--text-main)] text-center focus:border-[var(--accent)] outline-none focus:bg-[var(--text-main)]/10 transition"
                         />
                       </label>
                     </div>
                   {/each}
+                  <div class="bg-[var(--glass-bg)] p-4 rounded-xl border border-[var(--glass-border)]">
+                    <label for="adjustment-qiyam" class="block text-[var(--text-muted)] text-sm mb-2 font-medium">
+                      {$t("qiyam")}
+                      <input id="adjustment-qiyam" type="number" min="-180" max="180"
+                        bind:value={config.qiyam_start_offset_minutes}
+                        class="w-full bg-[var(--text-main)]/5 border border-[var(--glass-border)] rounded-lg px-3 py-2 text-[var(--text-main)] text-center"
+                      />
+                    </label>
+                    <p class="text-xs text-[var(--text-muted)]">
+                      Minutes from the start of the last third of the night.
+                    </p>
+                  </div>
                 </div>
               </div>
             </div>
           {:else if activeTab === "reminders"}
             <div in:fade={{ duration: 200 }}>
-              <h2 class="text-xl font-bold mb-2 flex items-center gap-2">
-                <span class="text-2xl">🔔</span> Prayer Reminders
-              </h2>
+              <h2 class="text-xl font-bold mb-2">Prayer Reminders</h2>
               <p class="text-[var(--text-muted)] mb-6">
                 Configure notifications and sounds for each prayer.
               </p>
@@ -795,7 +810,7 @@
                   {@const settings = config!.reminders[prayer]}
                   {@const reminderMinutesId = `reminder-minutes-${prayer}`}
                   <div
-                    class="bg-[var(--glass-bg)] rounded-2xl border border-[var(--glass-border)] overflow-hidden transition hover:bg-[var(--text-main)]/5 shadow-[0_18px_45px_rgba(6,14,30,0.18)]"
+                    class="bg-[var(--glass-bg)] rounded-2xl border border-[var(--glass-border)] overflow-hidden transition hover:bg-[var(--text-main)]/5"
                   >
                     <button
                       type="button"
@@ -805,7 +820,7 @@
                       <span
                         class="capitalize font-bold text-lg flex items-center gap-2 text-[var(--text-main)]"
                       >
-                        {prayer}
+                        {prayer === "qiyam" ? $t("qiyam") : prayer}
                       </span>
                       <div
                         class="relative inline-flex items-center pointer-events-none"
@@ -817,7 +832,7 @@
                           class="sr-only peer"
                         />
                         <div
-                          class="w-11 h-6 bg-[var(--text-main)]/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"
+                          class="w-11 h-6 bg-[var(--text-main)]/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[var(--accent)]"
                         ></div>
                       </div>
                     </button>
@@ -851,7 +866,7 @@
                                   min="0"
                                   max="60"
                                   disabled={!settings.before_enabled}
-                                  class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-blue-500 outline-none"
+                                  class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-[var(--accent)] outline-none"
                                 />
                               </label>
                             </div>
@@ -862,7 +877,7 @@
                                 <input
                                   type="checkbox"
                                   bind:checked={settings.before_enabled}
-                                  class="accent-blue-500 w-4 h-4 rounded"
+                                  class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
                                 <span class="text-sm">Enable Before Reminder</span>
                               </label>
@@ -873,7 +888,7 @@
                                   type="checkbox"
                                   bind:checked={settings.play_sound_before}
                                   disabled={!settings.before_enabled}
-                                  class="accent-blue-500 w-4 h-4 rounded"
+                                  class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
                                 <span class="text-sm">Play Alert Sound (Beep)</span>
                               </label>
@@ -887,7 +902,7 @@
                             <div class="min-w-0">
                               <span
                                 class="block text-sm font-semibold text-[var(--text-main)] mb-1"
-                                >On Time (Adhan)</span
+                                >{prayer === "qiyam" ? "At Qiyam start" : "On Time (Adhan)"}</span
                               >
                               <span class="block text-xs text-[var(--text-muted)]"
                                 >Audio file options below when enabled</span
@@ -900,9 +915,9 @@
                                 <input
                                   type="checkbox"
                                   bind:checked={settings.show_notification}
-                                  class="accent-blue-500 w-4 h-4 rounded"
+                                  class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
-                                <span class="text-sm">Show App Popup</span>
+                                <span class="text-sm">Show Notification</span>
                               </label>
                               <label
                                 class="settings-toggle-row"
@@ -910,9 +925,31 @@
                                 <input
                                   type="checkbox"
                                   bind:checked={settings.play_adhan}
-                                  class="accent-blue-500 w-4 h-4 rounded"
+                                  class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
-                                <span class="text-sm">Play Audio (Adhan)</span>
+                                <span class="text-sm">{prayer === "qiyam" ? "Play reminder sound" : "Play Audio (Adhan)"}</span>
+                              </label>
+                              <label class="px-0.5">
+                                <span
+                                  class="flex justify-between text-sm mb-1.5"
+                                >
+                                  <span class="text-[var(--text-muted)]"
+                                    >Volume</span
+                                  >
+                                  <span
+                                    class="font-mono text-[var(--text-muted)]"
+                                    >{Math.round(settings.volume * 100)}%</span
+                                  >
+                                </span>
+                                <input
+                                  type="range"
+                                  min="0"
+                                  max="1"
+                                  step="0.05"
+                                  bind:value={settings.volume}
+                                  aria-label="Volume for {prayer} reminders"
+                                  class="w-full accent-[var(--accent)] h-2 bg-[var(--text-main)]/10 rounded-lg appearance-none cursor-pointer"
+                                />
                               </label>
                             </div>
                           </div>
@@ -940,7 +977,7 @@
                                   min="0"
                                   max="60"
                                   disabled={!settings.after_enabled}
-                                  class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-blue-500 outline-none"
+                                  class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-[var(--accent)] outline-none"
                                 />
                               </label>
                             </div>
@@ -951,7 +988,7 @@
                                 <input
                                   type="checkbox"
                                   bind:checked={settings.after_enabled}
-                                  class="accent-blue-500 w-4 h-4 rounded"
+                                  class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
                                 <span class="text-sm">Enable After Reminder</span>
                               </label>
@@ -962,7 +999,7 @@
                                   type="checkbox"
                                   bind:checked={settings.play_sound_after}
                                   disabled={!settings.after_enabled}
-                                  class="accent-blue-500 w-4 h-4 rounded"
+                                  class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
                                 <span class="text-sm">Play Alert Sound (Beep)</span>
                               </label>
@@ -1043,7 +1080,7 @@
                             <div class="settings-action-row">
                               <button
                                 type="button"
-                                class="px-4 py-2 bg-blue-500/10 text-blue-400 hover:bg-blue-500/20 rounded-lg text-sm transition font-medium border border-blue-500/20 w-full sm:w-auto text-center"
+                                class="px-4 py-2 bg-[var(--accent-soft)] text-[var(--accent)] hover:brightness-125 rounded-lg text-sm transition font-medium border border-[var(--accent-border)] w-full sm:w-auto text-center"
                                 onclick={() => togglePreview(prayer)}
                                 disabled={previewBusy}
                                 >{getPreviewActionLabel(prayer)}</button
@@ -1089,16 +1126,15 @@
             </div>
           {:else if activeTab === "appearance"}
             <div in:fade={{ duration: 200 }} class="space-y-8">
+              <LanguagePicker bind:selected={selectedLanguage} />
               <div>
-                <h2 class="text-xl font-bold mb-4 flex items-center gap-2">
-                  <span class="text-2xl">🎨</span> Theme
-                </h2>
+                <h2 class="text-xl font-bold mb-4">{$t("theme")}</h2>
                 <div class="flex flex-col sm:flex-row gap-3 sm:gap-4">
-                  {#each ["system", "light", "dark"] as theme}
+                  {#each themes as theme}
                     <label
                       class="flex items-center gap-3 p-4 bg-[var(--glass-bg)] rounded-xl border border-[var(--glass-border)] cursor-pointer hover:bg-[var(--text-main)]/5 transition flex-1 {config
                         .appearance.theme === theme
-                        ? 'border-blue-500/50 bg-blue-500/5'
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
                         : ''}"
                     >
                       <div class="relative flex items-center">
@@ -1106,7 +1142,7 @@
                           type="radio"
                           bind:group={config.appearance.theme}
                           value={theme}
-                          class="peer appearance-none w-5 h-5 border-2 border-[var(--text-muted)]/30 rounded-full checked:border-blue-500 checked:bg-blue-500 transition-colors"
+                          class="peer appearance-none w-5 h-5 border-2 border-[var(--text-muted)]/30 rounded-full checked:border-[var(--accent)] checked:bg-[var(--accent)] transition-colors"
                         />
                         <div
                           class="absolute inset-0 m-auto w-2 h-2 rounded-full bg-white transform scale-0 peer-checked:scale-100 transition-transform"
@@ -1114,37 +1150,39 @@
                       </div>
                       <span
                         class="capitalize font-medium text-[var(--text-main)]"
-                        >{theme}</span
+                        >{$t(theme)}</span
                       >
                     </label>
                   {/each}
                 </div>
               </div>
 
+              {#if config.appearance.panel_gradient}
+                <AppearancePalette bind:accent={config.appearance.accent_color} bind:gradient={config.appearance.panel_gradient} />
+              {/if}
+
               <div>
-                <h2 class="text-xl font-bold mb-4">Visual mode</h2>
+                <h2 class="text-xl font-bold mb-4">Panel style</h2>
                 <p class="text-sm text-[var(--text-muted)] mb-3 leading-relaxed">
-                  Performance is the default. It skips backdrop blur and looping
-                  animations so low-end GPUs keep desktop FPS. Glass is the old
-                  look, opt-in only.
+                  Choose flat panels or add a subtle shadow. Both use solid surfaces.
                 </p>
                 <div class="flex flex-col sm:flex-row gap-3 sm:gap-4">
                   {#each [
                     {
                       id: "performance" as VisualMode,
                       label: "Performance",
-                      hint: "Solid surfaces, no compositor tax",
+                      hint: "Flat panels",
                     },
                     {
                       id: "glass" as VisualMode,
-                      label: "Glass",
-                      hint: "Blurred cards, heavier GPU",
+                      label: "Elevation",
+                      hint: "Subtle panel shadows",
                     },
                   ] as option}
                     <label
                       class="flex items-center gap-3 p-4 bg-[var(--glass-bg)] rounded-xl border border-[var(--glass-border)] cursor-pointer hover:bg-[var(--text-main)]/5 transition flex-1 {(config
                         .appearance.visual_mode || "performance") === option.id
-                        ? 'border-blue-500/50 bg-blue-500/5'
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
                         : ''}"
                     >
                       <div class="relative flex items-center">
@@ -1152,7 +1190,7 @@
                           type="radio"
                           bind:group={config.appearance.visual_mode}
                           value={option.id}
-                          class="peer appearance-none w-5 h-5 border-2 border-[var(--text-muted)]/30 rounded-full checked:border-blue-500 checked:bg-blue-500 transition-colors"
+                          class="peer appearance-none w-5 h-5 border-2 border-[var(--text-muted)]/30 rounded-full checked:border-[var(--accent)] checked:bg-[var(--accent)] transition-colors"
                         />
                         <div
                           class="absolute inset-0 m-auto w-2 h-2 rounded-full bg-white transform scale-0 peer-checked:scale-100 transition-transform"
@@ -1176,9 +1214,9 @@
                 <div class="flex flex-col sm:flex-row gap-3 sm:gap-4">
                   {#each ["hour12", "hour24"] as format}
                     <label
-                      class="flex items-center gap-3 p-4 bg-white/5 rounded-xl border border-white/5 cursor-pointer hover:bg-white/10 transition flex-1 {config
+                      class="flex items-center gap-3 p-4 bg-[var(--surface-raised)] rounded-xl border border-[var(--hairline)] cursor-pointer hover:bg-[var(--text-main)]/5 transition flex-1 {config
                         .appearance.clock_format === format
-                        ? 'border-blue-500/50 bg-blue-500/5'
+                        ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
                         : ''}"
                     >
                       <div class="relative flex items-center">
@@ -1186,7 +1224,7 @@
                           type="radio"
                           bind:group={config.appearance.clock_format}
                           value={format}
-                          class="peer appearance-none w-5 h-5 border-2 border-white/30 rounded-full checked:border-blue-500 checked:bg-blue-500 transition-colors"
+                          class="peer appearance-none w-5 h-5 border-2 border-[var(--text-main)]/30 rounded-full checked:border-[var(--accent)] checked:bg-[var(--accent)] transition-colors"
                         />
                         <div
                           class="absolute inset-0 m-auto w-2 h-2 rounded-full bg-white transform scale-0 peer-checked:scale-100 transition-transform"
@@ -1211,16 +1249,14 @@
                   <input
                     type="checkbox"
                     bind:checked={config.appearance.show_arabic}
-                    class="accent-blue-500 w-5 h-5 rounded"
+                    class="accent-[var(--accent)] w-5 h-5 rounded"
                   />
                   <span class="font-medium">Show Arabic Names</span>
                 </label>
               </div>
 
               <div class="space-y-3">
-                <h2 class="text-xl font-bold flex items-center gap-2">
-                  <span class="text-2xl">🌙</span> Hijri / Moon Sighting Alignment
-                </h2>
+                <h2 class="text-xl font-bold">Hijri / Moon Sighting Alignment</h2>
                 <p class="text-sm text-[var(--text-muted)] leading-relaxed">
                   Ramadan and Eid often shift by a day based on local moon
                   observation. Set a global fallback, or align the
@@ -1306,9 +1342,7 @@
           {:else if activeTab === "audio"}
             <div in:fade={{ duration: 200 }} class="space-y-8">
               <div>
-                <h2 class="text-xl font-bold mb-4 flex items-center gap-2">
-                  <span class="text-2xl">🔊</span> Audio Settings
-                </h2>
+                <h2 class="text-xl font-bold mb-4">Audio Settings</h2>
                 <div
                   class="bg-[var(--glass-bg)] p-6 rounded-xl border border-[var(--glass-border)]"
                 >
@@ -1329,32 +1363,19 @@
                     max="1"
                     step="0.05"
                     bind:value={config.audio.global_volume}
-                    class="w-full accent-blue-500 h-2 bg-[var(--text-main)]/10 rounded-lg appearance-none cursor-pointer hover:bg-[var(--text-main)]/20 transition-colors"
+                    class="w-full accent-[var(--accent)] h-2 bg-[var(--text-main)]/10 rounded-lg appearance-none cursor-pointer hover:bg-[var(--text-main)]/20 transition-colors"
                   />
+                  <p class="text-xs text-[var(--text-muted)] mt-3 leading-relaxed">
+                    Per-prayer volume can be set separately in the Reminders
+                    tab.
+                  </p>
                 </div>
-              </div>
-
-              <div
-                class="p-4 bg-white/5 rounded-xl border border-white/5 hover:bg-white/10 transition"
-              >
-                <label class="flex items-center gap-3 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    bind:checked={config.audio.adhan_for_all}
-                    class="accent-blue-500 w-5 h-5 rounded"
-                  />
-                  <span class="font-medium"
-                    >Use same Adhan sound for all prayers</span
-                  >
-                </label>
               </div>
             </div>
           {:else if activeTab === "advanced"}
             <div in:fade={{ duration: 200 }} class="space-y-8">
               <div>
-                <h2 class="text-xl font-bold mb-4 flex items-center gap-2">
-                  <span class="text-2xl">⚡</span> Startup & System
-                </h2>
+                <h2 class="text-xl font-bold mb-4">Startup & System</h2>
                 <div
                   class="bg-[var(--glass-bg)] rounded-xl border border-[var(--glass-border)] divide-y divide-[var(--glass-border)] overflow-hidden"
                 >
@@ -1364,7 +1385,7 @@
                     <input
                       type="checkbox"
                       bind:checked={config.advanced.auto_start}
-                      class="accent-blue-500 w-5 h-5 rounded"
+                      class="accent-[var(--accent)] w-5 h-5 rounded"
                     />
                     <span class="font-medium">Start on System Startup</span>
                   </label>
@@ -1374,7 +1395,7 @@
                     <input
                       type="checkbox"
                       bind:checked={config.advanced.start_minimized}
-                      class="accent-blue-500 w-5 h-5 rounded"
+                      class="accent-[var(--accent)] w-5 h-5 rounded"
                     />
                     <span class="font-medium">Start Minimized</span>
                   </label>
@@ -1384,7 +1405,7 @@
                     <input
                       type="checkbox"
                       bind:checked={config.advanced.minimize_to_tray}
-                      class="accent-blue-500 w-5 h-5 rounded"
+                      class="accent-[var(--accent)] w-5 h-5 rounded"
                     />
                     <span class="font-medium"
                       >Minimize to Tray instead of Exit</span
@@ -1396,7 +1417,7 @@
                     <input
                       type="checkbox"
                       bind:checked={config.advanced.auto_update_check}
-                      class="accent-blue-500 w-5 h-5 rounded"
+                      class="accent-[var(--accent)] w-5 h-5 rounded"
                     />
                     <span class="font-medium"
                       >Check for Updates Automatically</span
@@ -1414,7 +1435,7 @@
 
 <style>
   .settings-frame {
-    max-width: min(1540px, 100%);
+    max-width: min(1100px, 100%);
   }
 
   .settings-tabs {
@@ -1473,7 +1494,7 @@
 
   @media (min-width: 1024px) {
     .settings-reminder-panel {
-      grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.9fr);
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
       align-items: end;
       padding: 1.125rem 1.25rem;
     }

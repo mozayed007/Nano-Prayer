@@ -2,7 +2,6 @@
 # Dependencies / Package Managers
 # -----------------------------------------------------------------------------
 /node_modules/
-/electron-app/node_modules/
 /.npm/
 /.pnpm-store/
 /.yarn/
@@ -96,17 +95,6 @@ telemetry-id
 nul
 screenshots/
 
-# Electron build artifacts and package locks
-electron-app/dist-installer/
-electron-app/dist/
-electron-app/1
-electron-app/bun.lock
-electron-app/package-lock.json.bak
-electron-app/null
-electron-app/e2e-report/
-electron-app/e2e-results/
-electron-app/playwright-report/
-electron-app/test-results/
 
 # Local profiling / soak outputs
 profiling-output/

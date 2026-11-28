@@ -1,15 +1,12 @@
 //! Prayer time calculation module using the salah crate
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use crate::time_zone::{civil_date_at, format_hm, parse_timezone, wall_local_from_utc};
+use crate::time_zone::{civil_date_at, format_hm, parse_timezone, wall_time_from_utc};
 
-// Use prelude to get all necessary types including HighLatitudeRule if available
-#[allow(unused_imports)]
-use salah::prelude::*;
 pub use salah::{
     Configuration, Coordinates, Madhab, Method, Prayer as SalahPrayer, PrayerSchedule,
     PrayerTimes as SalahPrayerTimes,
@@ -26,6 +23,15 @@ pub enum Prayer {
     Maghrib,
     Isha,
 }
+
+const DAILY_PRAYERS: [Prayer; 6] = [
+    Prayer::Fajr,
+    Prayer::Sunrise,
+    Prayer::Dhuhr,
+    Prayer::Asr,
+    Prayer::Maghrib,
+    Prayer::Isha,
+];
 
 impl Prayer {
     pub fn parse(value: &str) -> Option<Self> {
@@ -106,7 +112,12 @@ impl CalculationMethod {
 
     /// Parse common string names (settings / per-location override).
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.trim().to_lowercase().replace(['-', '_', ' '], "").as_str() {
+        match name
+            .trim()
+            .to_lowercase()
+            .replace(['-', '_', ' '], "")
+            .as_str()
+        {
             "muslimworldleague" | "mwl" => Some(Self::MuslimWorldLeague),
             "egyptian" => Some(Self::Egyptian),
             "karachi" => Some(Self::Karachi),
@@ -149,10 +160,12 @@ pub enum HighLatitudeRule {
 }
 
 impl HighLatitudeRule {
-    pub fn to_salah(&self) {
-        // NOTE: `salah` v0.7.6 does not publicly export `HighLatitudeRule` / `PolarCircleResolution`.
-        // All high-latitude rules fall back to `Unresolved` until a future `salah` release exposes this type.
-        // Track: https://github.com/insha/salah/issues/...
+    fn to_salah(self) -> salah::HighLatitudeRule {
+        match self {
+            Self::MiddleOfTheNight => salah::HighLatitudeRule::MiddleOfTheNight,
+            Self::SeventhOfTheNight => salah::HighLatitudeRule::SeventhOfTheNight,
+            Self::TwilightAngle => salah::HighLatitudeRule::TwilightAngle,
+        }
     }
 }
 
@@ -169,7 +182,7 @@ pub struct PrayerAdjustments {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrayerInfo {
     pub prayer: Prayer,
-    pub time: DateTime<Local>,
+    pub time: DateTime<FixedOffset>,
     pub time_utc: DateTime<Utc>,
     pub has_passed: bool,
     pub minutes_until: Option<i32>,
@@ -185,10 +198,19 @@ pub struct PrayerTimes {
     pub prayers: Vec<PrayerInfo>,
     pub current_prayer: Option<Prayer>,
     pub next_prayer: Option<Prayer>,
+    #[serde(default)]
+    pub next_prayer_time_utc: Option<DateTime<Utc>>,
     pub minutes_to_next: Option<i32>,
     /// Seconds until next prayer (more accurate than minutes for near-term triggers).
     #[serde(default)]
     pub seconds_to_next: Option<i64>,
+}
+
+/// The last-third Qiyam window for the night that starts on a given civil date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QiyamWindow {
+    pub start_utc: DateTime<Utc>,
+    pub end_utc: DateTime<Utc>,
 }
 
 impl PrayerTimes {
@@ -244,62 +266,99 @@ impl PrayerCalculator {
         lng: f64,
         name: Option<String>,
     ) -> Result<PrayerTimes> {
-        let coords = Coordinates::new(lat, lng);
-        let config = Configuration::with(self.method.to_salah(), self.madhab.to_salah());
-        // .with_high_latitude_rule(self.high_latitude_rule.to_salah()); // FIXME: HighLatitudeRule unavailable
-        let st = PrayerSchedule::new()
-            .on(date)
-            .for_location(coords)
-            .with_configuration(config)
-            .calculate()
-            .map_err(|e| Error::PrayerCalculation(e.to_string()))?;
-        // Compare in UTC for absolute accuracy; display uses location TZ (DST-aware).
-        let now_utc = Utc::now();
-        let tz = self.resolved_tz();
-        let prayers = vec![
-            self.build_info(Prayer::Fajr, st.time(SalahPrayer::Fajr), now_utc, tz),
-            self.build_info(Prayer::Sunrise, st.time(SalahPrayer::Sunrise), now_utc, tz),
-            self.build_info(Prayer::Dhuhr, st.time(SalahPrayer::Dhuhr), now_utc, tz),
-            self.build_info(Prayer::Asr, st.time(SalahPrayer::Asr), now_utc, tz),
-            self.build_info(Prayer::Maghrib, st.time(SalahPrayer::Maghrib), now_utc, tz),
-            self.build_info(Prayer::Isha, st.time(SalahPrayer::Isha), now_utc, tz),
-        ];
-        let next_idx = prayers.iter().position(|p| !p.has_passed);
-        let mut next_prayer = next_idx.map(|i| prayers[i].prayer);
-        let mut mins = next_idx.and_then(|i| prayers[i].minutes_until);
-        let mut secs = next_idx.and_then(|i| prayers[i].seconds_until);
+        self.calculate_at(date, lat, lng, name, Utc::now())
+    }
 
-        if next_prayer.is_none() {
-            // It is past Isha, next prayer is Fajr tomorrow
-            let tomorrow = date + chrono::Duration::days(1);
-            if let Ok(st_tomorrow) = PrayerSchedule::new()
-                .on(tomorrow)
+    fn schedule(&self, date: NaiveDate, lat: f64, lng: f64) -> Result<SalahPrayerTimes> {
+        if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lng) {
+            return Err(Error::InvalidCoordinates { lat, long: lng });
+        }
+        let coords = Coordinates::new(lat, lng);
+        let mut config = Configuration::with(self.method.to_salah(), self.madhab.to_salah());
+        config.high_latitude_rule = self.high_latitude_rule.to_salah();
+        let schedule_on = |date| {
+            PrayerSchedule::new()
+                .on(date)
                 .for_location(coords)
                 .with_configuration(config)
                 .calculate()
-            {
-                let time_utc = st_tomorrow.time(SalahPrayer::Fajr);
-                let delta_secs = time_utc.signed_duration_since(now_utc).num_seconds();
-                // Historical lookups leave next Fajr in the past; avoid huge negatives.
-                if delta_secs >= 0 {
-                    secs = Some(delta_secs);
-                    mins = Some((delta_secs / 60) as i32);
-                } else {
-                    secs = None;
-                    mins = None;
-                }
+                .map_err(Error::PrayerCalculation)
+        };
+        let schedule = schedule_on(date)?;
+        if let Some(tz) = self.resolved_tz() {
+            // Some civil zones, such as Pacific/Apia, use the opposite day
+            // from their solar longitude. Align the midday prayer to the civil day.
+            let solar_day = schedule
+                .time(SalahPrayer::Dhuhr)
+                .with_timezone(&tz)
+                .date_naive();
+            if solar_day != date {
+                let anchor = date
+                    .checked_sub_signed(solar_day - date)
+                    .ok_or_else(|| Error::DateTime("Prayer day is out of range".into()))?;
+                return schedule_on(anchor);
             }
-            next_prayer = Some(Prayer::Fajr);
+        }
+        Ok(schedule)
+    }
+
+    pub fn qiyam_on(
+        &self,
+        evening: NaiveDate,
+        lat: f64,
+        lng: f64,
+        offset_minutes: i32,
+    ) -> Result<QiyamWindow> {
+        let schedule = self.schedule(evening, lat, lng)?;
+        let sunset = schedule.sunset_utc();
+        let end_utc = self.adjusted_time(Prayer::Fajr, schedule.time(SalahPrayer::FajrTomorrow))?;
+        let night = end_utc.signed_duration_since(sunset);
+        if night <= Duration::seconds(1) {
+            return Err(Error::PrayerCalculation(
+                "The following Fajr must be after sunset to calculate Qiyam".into(),
+            ));
         }
 
-        let current = next_prayer.map(|p| match p {
-            Prayer::Fajr => Prayer::Isha,
-            Prayer::Sunrise => Prayer::Fajr,
-            Prayer::Dhuhr => Prayer::Sunrise,
-            Prayer::Asr => Prayer::Dhuhr,
-            Prayer::Maghrib => Prayer::Asr,
-            Prayer::Isha => Prayer::Maghrib,
-        });
+        let start_after_sunset = night - night / 3 + Duration::minutes(i64::from(offset_minutes));
+        let start_utc =
+            sunset + start_after_sunset.clamp(Duration::zero(), night - Duration::seconds(1));
+        Ok(QiyamWindow { start_utc, end_utc })
+    }
+
+    fn calculate_at(
+        &self,
+        date: NaiveDate,
+        lat: f64,
+        lng: f64,
+        name: Option<String>,
+        now_utc: DateTime<Utc>,
+    ) -> Result<PrayerTimes> {
+        let st = self.schedule(date, lat, lng)?;
+        // Compare in UTC for absolute accuracy; display uses location TZ (DST-aware).
+        let tz = self.resolved_tz();
+        let prayers = DAILY_PRAYERS
+            .into_iter()
+            .map(|prayer| self.build_info(prayer, st.time(prayer.to_salah()), now_utc, tz))
+            .collect::<Result<Vec<_>>>()?;
+        let next = prayers
+            .iter()
+            .filter(|prayer| !prayer.has_passed)
+            .min_by_key(|prayer| prayer.time_utc);
+        let (next_prayer, next_prayer_time_utc) = match next {
+            Some(prayer) => (Some(prayer.prayer), Some(prayer.time_utc)),
+            None => {
+                let fajr = self.adjusted_time(Prayer::Fajr, st.time(SalahPrayer::FajrTomorrow))?;
+                (Some(Prayer::Fajr), (fajr > now_utc).then_some(fajr))
+            }
+        };
+        let secs = next_prayer_time_utc.map(|time| (time - now_utc).num_seconds());
+        let mins = secs.map(|seconds| (seconds / 60) as i32);
+
+        let current = prayers
+            .iter()
+            .filter(|prayer| prayer.has_passed)
+            .max_by_key(|prayer| prayer.time_utc)
+            .map_or(Some(Prayer::Isha), |prayer| Some(prayer.prayer));
 
         Ok(PrayerTimes {
             date,
@@ -307,6 +366,7 @@ impl PrayerCalculator {
             prayers,
             current_prayer: current,
             next_prayer,
+            next_prayer_time_utc,
             minutes_to_next: mins,
             seconds_to_next: secs,
         })
@@ -318,14 +378,13 @@ impl PrayerCalculator {
         utc: DateTime<Utc>,
         now_utc: DateTime<Utc>,
         tz: Option<Tz>,
-    ) -> PrayerInfo {
-        let offset = self.adjustment_for(prayer);
-        let adjusted_utc = utc + chrono::Duration::minutes(offset as i64);
+    ) -> Result<PrayerInfo> {
+        let adjusted_utc = self.adjusted_time(prayer, utc)?;
         // Wall clock in location TZ (summer time applied); countdowns use time_utc only.
-        let time = wall_local_from_utc(adjusted_utc, tz);
+        let time = wall_time_from_utc(adjusted_utc, tz);
         let delta_secs = adjusted_utc.signed_duration_since(now_utc).num_seconds();
-        let passed = delta_secs <= 0;
-        PrayerInfo {
+        let passed = adjusted_utc <= now_utc;
+        Ok(PrayerInfo {
             prayer,
             time,
             time_utc: adjusted_utc,
@@ -336,25 +395,73 @@ impl PrayerCalculator {
                 Some((delta_secs / 60) as i32)
             },
             seconds_until: if passed { None } else { Some(delta_secs) },
-        }
+        })
     }
 
-    fn adjustment_for(&self, prayer: Prayer) -> i32 {
-        match prayer {
+    fn adjusted_time(&self, prayer: Prayer, utc: DateTime<Utc>) -> Result<DateTime<Utc>> {
+        let offset = match prayer {
             Prayer::Fajr => self.adjustments.fajr,
             Prayer::Sunrise => self.adjustments.sunrise,
             Prayer::Dhuhr => self.adjustments.dhuhr,
             Prayer::Asr => self.adjustments.asr,
             Prayer::Maghrib => self.adjustments.maghrib,
             Prayer::Isha => self.adjustments.isha,
-        }
+        };
+        utc.checked_add_signed(Duration::minutes(i64::from(offset)))
+            .ok_or_else(|| Error::DateTime(format!("Adjusted {prayer} time is out of range")))
     }
 
     /// Today’s times using the **location civil date** (DST-aware), not system Local.
     pub fn calculate_today(&self, lat: f64, lng: f64, name: Option<String>) -> Result<PrayerTimes> {
-        let tz = self.resolved_tz();
-        let today = civil_date_at(Utc::now(), tz);
-        self.calculate(today, lat, lng, name)
+        self.calculate_today_at(lat, lng, name, Utc::now())
+    }
+
+    fn calculate_today_at(
+        &self,
+        lat: f64,
+        lng: f64,
+        name: Option<String>,
+        now_utc: DateTime<Utc>,
+    ) -> Result<PrayerTimes> {
+        let today = civil_date_at(now_utc, self.resolved_tz());
+        let mut times = self.calculate_at(today, lat, lng, name, now_utc)?;
+        let mut current = times
+            .prayers
+            .iter()
+            .filter(|prayer| prayer.has_passed)
+            .max_by_key(|prayer| prayer.time_utc)
+            .map(|prayer| (prayer.prayer, prayer.time_utc));
+        let mut next = times.next_prayer.zip(times.next_prayer_time_utc);
+
+        // Keep the timetable on today's date. Adjacent schedules only supply instants
+        // for the countdown, since late Isha or an offset can cross midnight.
+        for date in [today.pred_opt(), today.succ_opt()].into_iter().flatten() {
+            let Ok(schedule) = self.schedule(date, lat, lng) else {
+                continue;
+            };
+            for prayer in DAILY_PRAYERS {
+                let Ok(time) = self.adjusted_time(prayer, schedule.time(prayer.to_salah())) else {
+                    continue;
+                };
+                if time <= now_utc {
+                    if current.is_none_or(|(_, current_time)| time > current_time) {
+                        current = Some((prayer, time));
+                    }
+                } else if next.is_none_or(|(_, next_time)| time < next_time) {
+                    next = Some((prayer, time));
+                }
+            }
+        }
+
+        times.current_prayer = current.map(|(prayer, _)| prayer).or(times.current_prayer);
+        if let Some((prayer, time)) = next {
+            let seconds = (time - now_utc).num_seconds();
+            times.next_prayer = Some(prayer);
+            times.next_prayer_time_utc = Some(time);
+            times.seconds_to_next = Some(seconds);
+            times.minutes_to_next = Some((seconds / 60) as i32);
+        }
+        Ok(times)
     }
 
     /// Format a prayer UTC instant as HH:MM in this calculator’s timezone.
@@ -379,6 +486,7 @@ mod tests {
     fn prayer_times_are_ordered_for_makkah() {
         let date = NaiveDate::from_ymd_opt(2024, 6, 15).expect("valid date");
         let times = PrayerCalculator::new()
+            .with_timezone(Some("Asia/Riyadh".into()))
             .calculate(date, 21.4225, 39.8262, Some("Makkah".into()))
             .expect("prayer times");
         assert_eq!(times.prayers.len(), 6);
@@ -405,7 +513,10 @@ mod tests {
             .calculate(date, 21.4225, 39.8262, None)
             .expect("times");
         if let Some(mins) = times.minutes_to_next {
-            assert!(mins >= 0, "minutes_to_next must not be negative, got {mins}");
+            assert!(
+                mins >= 0,
+                "minutes_to_next must not be negative, got {mins}"
+            );
         }
     }
 
@@ -440,5 +551,167 @@ mod tests {
         assert_eq!(Prayer::parse("zuhr"), Some(Prayer::Dhuhr));
         assert_eq!(Prayer::parse("ISHA"), Some(Prayer::Isha));
         assert_eq!(Prayer::parse("nope"), None);
+    }
+
+    #[test]
+    fn polar_day_returns_an_error_instead_of_panicking() {
+        let date = NaiveDate::from_ymd_opt(2026, 6, 21).unwrap();
+        assert!(matches!(
+            PrayerCalculator::new().calculate(date, 69.6492, 18.9553, None),
+            Err(Error::PrayerCalculation(_))
+        ));
+    }
+
+    #[test]
+    fn oslo_uses_configured_twilight_fallback_when_the_solar_angle_is_unavailable() {
+        let date = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let times = |rule| {
+            PrayerCalculator::new()
+                .with_high_latitude_rule(rule)
+                .with_timezone(Some("Europe/Oslo".into()))
+                .calculate(date, 59.9139, 10.7522, None)
+                .unwrap()
+        };
+        let middle = times(HighLatitudeRule::MiddleOfTheNight);
+        let seventh = times(HighLatitudeRule::SeventhOfTheNight);
+        assert!(
+            middle.get_time(Prayer::Fajr).unwrap().time_utc
+                < seventh.get_time(Prayer::Fajr).unwrap().time_utc
+        );
+        assert!(
+            middle.get_time(Prayer::Isha).unwrap().time_utc
+                > seventh.get_time(Prayer::Isha).unwrap().time_utc
+        );
+    }
+
+    #[test]
+    fn boston_calculations_cross_rounded_midnight_with_valid_order() {
+        let date = NaiveDate::from_ymd_opt(2026, 9, 28).unwrap();
+        for method in [CalculationMethod::Egyptian, CalculationMethod::Kuwait] {
+            let times = PrayerCalculator::new()
+                .with_method(method)
+                .with_timezone(Some("America/New_York".into()))
+                .calculate(date, 42.3601, -71.0589, None)
+                .unwrap();
+            assert!(times
+                .prayers
+                .windows(2)
+                .all(|pair| pair[0].time_utc < pair[1].time_utc));
+            let isha = times.get_time(Prayer::Isha).unwrap();
+            assert_eq!(isha.time.date_naive(), date);
+            assert_eq!(isha.time_utc.date_naive(), date.succ_opt().unwrap());
+        }
+    }
+
+    #[test]
+    fn today_counts_down_to_yesterdays_late_isha_after_midnight() {
+        let (lat, lng) = (21.4225, 39.8262);
+        let now = "2026-11-27T21:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let mut calculator = PrayerCalculator::new().with_timezone(Some("Asia/Riyadh".into()));
+        let yesterday = now.date_naive();
+        let isha = calculator
+            .calculate(yesterday, lat, lng, None)
+            .unwrap()
+            .get_time(Prayer::Isha)
+            .unwrap()
+            .time_utc;
+        calculator.adjustments.isha = (now - isha).num_minutes() as i32 + 5;
+
+        let times = calculator.calculate_today_at(lat, lng, None, now).unwrap();
+        assert_eq!(times.date, yesterday.succ_opt().unwrap());
+        assert_eq!(times.current_prayer, Some(Prayer::Maghrib));
+        assert_eq!(times.next_prayer, Some(Prayer::Isha));
+        assert_eq!(times.next_prayer_time_utc, Some(now + Duration::minutes(5)));
+        assert_eq!(times.minutes_to_next, Some(5));
+        assert!(times.get_time(Prayer::Isha).unwrap().time_utc > now + Duration::hours(12));
+    }
+
+    #[test]
+    fn countdown_uses_actual_order_when_offsets_reorder_prayers() {
+        let (lat, lng) = (21.4225, 39.8262);
+        let now = "2026-11-28T02:45:00Z".parse::<DateTime<Utc>>().unwrap();
+        let calculator = PrayerCalculator::new()
+            .with_timezone(Some("Asia/Riyadh".into()))
+            .with_adjustments(PrayerAdjustments {
+                fajr: 90,
+                ..PrayerAdjustments::default()
+            });
+
+        let before_sunrise = calculator.calculate_today_at(lat, lng, None, now).unwrap();
+        assert_eq!(before_sunrise.next_prayer, Some(Prayer::Sunrise));
+        let sunrise = before_sunrise.next_prayer_time_utc.unwrap();
+        let after_sunrise = calculator
+            .calculate_today_at(lat, lng, None, sunrise + Duration::seconds(1))
+            .unwrap();
+        assert_eq!(after_sunrise.current_prayer, Some(Prayer::Sunrise));
+        assert_eq!(after_sunrise.next_prayer, Some(Prayer::Fajr));
+    }
+
+    #[test]
+    fn civil_calendar_day_stays_aligned_across_the_date_line() {
+        let date = NaiveDate::from_ymd_opt(2026, 6, 21).unwrap();
+        let calculator = PrayerCalculator::new().with_timezone(Some("Pacific/Apia".into()));
+        let (lat, lng) = (-13.8333, -171.75);
+        let times = calculator.calculate(date, lat, lng, None).unwrap();
+        for prayer in times.prayers {
+            assert_eq!(prayer.time.date_naive(), date);
+        }
+        let next_day = date.succ_opt().unwrap();
+        let tomorrow = calculator.calculate(next_day, lat, lng, None).unwrap();
+        assert_eq!(
+            calculator.qiyam_on(date, lat, lng, 0).unwrap().end_utc,
+            tomorrow.get_time(Prayer::Fajr).unwrap().time_utc,
+        );
+    }
+
+    #[test]
+    fn qiyam_and_countdown_share_adjusted_fajr_across_dst() {
+        let evening = NaiveDate::from_ymd_opt(2026, 10, 24).unwrap();
+        let (lat, lng) = (51.5074, -0.1278);
+        let calculator = PrayerCalculator::new()
+            .with_timezone(Some("Europe/London".into()))
+            .with_adjustments(PrayerAdjustments {
+                fajr: 7,
+                maghrib: 30,
+                ..PrayerAdjustments::default()
+            });
+        let now = evening.and_hms_opt(22, 0, 0).unwrap().and_utc();
+        let times = calculator
+            .calculate_at(evening, lat, lng, None, now)
+            .unwrap();
+        let sunset = times.get_time(Prayer::Maghrib).unwrap().time_utc - Duration::minutes(30);
+        let qiyam = calculator.qiyam_on(evening, lat, lng, 0).unwrap();
+        let following_day = evening.succ_opt().unwrap();
+        let tomorrow = calculator.calculate(following_day, lat, lng, None).unwrap();
+        let next_fajr = tomorrow.get_time(Prayer::Fajr).unwrap();
+
+        assert_eq!(times.next_prayer, Some(Prayer::Fajr));
+        assert_eq!(times.next_prayer_time_utc, Some(next_fajr.time_utc));
+        assert_eq!(
+            times.seconds_to_next,
+            Some((next_fajr.time_utc - now).num_seconds())
+        );
+        assert_eq!(qiyam.end_utc, next_fajr.time_utc);
+        assert_eq!(
+            qiyam.start_utc,
+            next_fajr.time_utc - (next_fajr.time_utc - sunset) / 3
+        );
+        assert_eq!(
+            times
+                .get_time(Prayer::Maghrib)
+                .unwrap()
+                .time
+                .offset()
+                .local_minus_utc(),
+            3600
+        );
+        assert_eq!(next_fajr.time.offset().local_minus_utc(), 0);
+        assert_eq!(
+            calculator
+                .qiyam_on(evening, lat, lng, 15)
+                .unwrap()
+                .start_utc,
+            qiyam.start_utc + Duration::minutes(15)
+        );
     }
 }

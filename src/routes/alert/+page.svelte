@@ -43,8 +43,7 @@
     const isDesktop =
       typeof window !== "undefined" &&
       ("__TAURI_INTERNALS__" in window ||
-        "__TAURI__" in window ||
-        "electronAPI" in window);
+        "__TAURI__" in window );
 
     if (isDesktop) {
       void startListening();

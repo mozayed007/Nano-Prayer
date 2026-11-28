@@ -113,17 +113,18 @@ impl ReminderScheduler {
                 continue;
             }
 
+            let prayer_time = prayer_info.time_utc.with_timezone(&Local);
             if prayer_config.minutes_before > 0 {
                 self.reminders.push(Reminder::before(
                     prayer_info.prayer,
-                    prayer_info.time,
+                    prayer_time,
                     prayer_config.minutes_before,
                 ));
             }
 
             if prayer_config.play_adhan || prayer_config.show_notification {
                 self.reminders
-                    .push(Reminder::on_time(prayer_info.prayer, prayer_info.time));
+                    .push(Reminder::on_time(prayer_info.prayer, prayer_time));
             }
         }
 
@@ -267,7 +268,9 @@ mod tests {
         scheduler.quiet_hours_start = NaiveTime::from_hms_opt(0, 0, 0).unwrap();
         scheduler.quiet_hours_end = NaiveTime::from_hms_opt(23, 59, 59).unwrap();
         let past = Local::now() - Duration::minutes(1);
-        scheduler.reminders.push(Reminder::on_time(Prayer::Dhuhr, past));
+        scheduler
+            .reminders
+            .push(Reminder::on_time(Prayer::Dhuhr, past));
         assert!(scheduler.check_reminders().is_empty());
     }
 

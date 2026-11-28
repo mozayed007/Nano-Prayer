@@ -12,6 +12,7 @@ use crate::location::{CityDatabase, Coordinates};
 use crate::prayer::{Prayer, PrayerCalculator};
 use crate::qibla::QiblaDirection;
 use crate::statistics::PrayerLog;
+use crate::time_zone::{civil_date_now, parse_timezone, wall_time_from_utc};
 use crate::HijriDate;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,8 +94,9 @@ pub fn prayer_times(
     longitude: Option<f64>,
     location_name: Option<String>,
 ) -> Result<AgentPrayerTimes> {
+    let uses_saved_location = latitude.is_none() && longitude.is_none();
     let location = resolve_location(config, latitude, longitude, location_name)?;
-    let calc = calculator_from_config(config);
+    let calc = calculator_from_config(config, &location, uses_saved_location);
     let times = calc.calculate(
         date,
         location.latitude,
@@ -151,39 +153,22 @@ pub fn monthly_prayer_times(
 }
 
 pub fn next_prayer(config: &AppConfig) -> Result<AgentNextPrayer> {
-    let today = Local::now().date_naive();
-    let times = prayer_times(config, today, None, None, None)?;
-    let mut next_prayer_time = times
-        .next_prayer
-        .as_ref()
-        .and_then(|next| {
-            times
-                .prayers
-                .iter()
-                .find(|entry| entry.prayer == *next && !entry.has_passed)
-        })
-        .map(|entry| entry.time_local.clone());
-
-    if next_prayer_time.is_none() && times.next_prayer.as_deref() == Some("Fajr") {
-        let tomorrow = prayer_times(
-            config,
-            today + chrono::Duration::days(1),
-            Some(times.location.latitude),
-            Some(times.location.longitude),
-            times.location.name.clone(),
-        )?;
-        next_prayer_time = tomorrow
-            .prayers
-            .iter()
-            .find(|entry| entry.prayer == "Fajr")
-            .map(|entry| entry.time_local.clone());
-    }
+    let location = resolve_location(config, None, None, None)?;
+    let timezone = location.timezone.as_deref().and_then(parse_timezone);
+    let times = calculator_from_config(config, &location, true).calculate_today(
+        location.latitude,
+        location.longitude,
+        location.name.clone(),
+    )?;
+    let next_prayer_time = times
+        .next_prayer_time_utc
+        .map(|time| wall_time_from_utc(time, timezone).to_rfc3339());
 
     Ok(AgentNextPrayer {
-        date: times.date,
-        location: times.location,
-        current_prayer: times.current_prayer,
-        next_prayer: times.next_prayer,
+        date: times.date.to_string(),
+        location,
+        current_prayer: times.current_prayer.map(|prayer| prayer.name().to_string()),
+        next_prayer: times.next_prayer.map(|prayer| prayer.name().to_string()),
         next_prayer_time,
         minutes_to_next: times.minutes_to_next,
     })
@@ -304,13 +289,22 @@ pub fn config_summary(config: &AppConfig) -> serde_json::Value {
     })
 }
 
-fn calculator_from_config(config: &AppConfig) -> PrayerCalculator {
+fn calculator_from_config(
+    config: &AppConfig,
+    location: &AgentLocation,
+    uses_saved_location: bool,
+) -> PrayerCalculator {
+    let method = if uses_saved_location {
+        config.effective_calculation_method()
+    } else {
+        config.calculation_method
+    };
     PrayerCalculator::new()
-        .with_method(config.effective_calculation_method())
+        .with_method(method)
         .with_madhab(config.asr_madhab)
         .with_high_latitude_rule(config.high_latitude_rule)
         .with_adjustments(config.prayer_adjustments)
-        .with_timezone(config.effective_timezone())
+        .with_timezone(location.timezone.clone())
 }
 
 fn resolve_location(
@@ -370,7 +364,8 @@ fn validate_coordinates(latitude: f64, longitude: f64) -> Result<()> {
 }
 
 pub fn current_month(config: &AppConfig) -> Result<Vec<AgentPrayerTimes>> {
-    let today = Local::now().date_naive();
+    let location = resolve_location(config, None, None, None)?;
+    let today = civil_date_now(location.timezone.as_deref().and_then(parse_timezone));
     monthly_prayer_times(config, today.year(), today.month(), None, None)
 }
 
@@ -382,11 +377,30 @@ mod tests {
     fn prayer_times_for_makkah_returns_six_entries() {
         let config = AppConfig::default();
         let date = NaiveDate::from_ymd_opt(2024, 6, 15).expect("date");
-        let times = prayer_times(&config, date, Some(21.4225), Some(39.8262), Some("Makkah".into()))
-            .expect("times");
+        let times = prayer_times(
+            &config,
+            date,
+            Some(21.4225),
+            Some(39.8262),
+            Some("Makkah".into()),
+        )
+        .expect("times");
         assert_eq!(times.prayers.len(), 6);
         assert_eq!(times.location.latitude, 21.4225);
         assert!(times.qibla_direction.distance_km < 1.0);
+    }
+
+    #[test]
+    fn default_makkah_timestamps_keep_the_riyadh_offset_and_instant() {
+        let date = NaiveDate::from_ymd_opt(2026, 6, 21).unwrap();
+        let times = prayer_times(&AppConfig::default(), date, None, None, None).unwrap();
+        assert_eq!(times.location.timezone.as_deref(), Some("Asia/Riyadh"));
+        for prayer in times.prayers {
+            assert!(prayer.time_local.ends_with("+03:00"));
+            let local = chrono::DateTime::parse_from_rfc3339(&prayer.time_local).unwrap();
+            let utc = chrono::DateTime::parse_from_rfc3339(&prayer.time_utc).unwrap();
+            assert_eq!(local, utc);
+        }
     }
 
     #[test]

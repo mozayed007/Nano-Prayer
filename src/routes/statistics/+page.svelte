@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/stores";
   import { onMount } from "svelte";
   import { invoke, listen, type UnlistenFn } from "$lib/desktop/api";
   import { fade, slide } from "svelte/transition";
@@ -103,7 +104,7 @@
 </script>
 
 <svelte:head>
-  <title>Statistics - NanoPrayer</title>
+  <title>{$t("stats")} · NanoPrayer</title>
 </svelte:head>
 
 <div
@@ -121,7 +122,7 @@
         <h2
           class="text-3xl md:text-4xl font-black tracking-tighter drop-shadow-md text-[var(--text-main)] mb-1"
         >
-          Prayer Analytics
+          {$t("stats")}
         </h2>
         <p
           class="text-[var(--text-muted)] font-medium tracking-wide uppercase text-xs"
@@ -134,7 +135,7 @@
     {#if loading}
       <div class="flex-1 flex flex-col items-center justify-center min-h-[300px]">
         <div
-          class="w-12 h-12 rounded-full border-4 border-[var(--primary)]/20 border-t-[var(--primary)] animate-spin mb-4"
+          class="w-12 h-12 rounded-full border-4 border-[var(--accent-soft)] border-t-[var(--accent)] animate-spin mb-4"
         ></div>
         <p class="text-[var(--text-muted)] font-medium">Gathering statistics...</p>
       </div>
@@ -144,7 +145,7 @@
       >
         <p class="text-red-200 font-medium mb-4 text-xl">Could not load statistics</p>
         <p class="text-[var(--text-muted)] mb-8 max-w-md text-center">{error}</p>
-        <button type="button" onclick={loadStats} class="action-btn">Retry</button>
+        <button type="button" onclick={loadStats} class="action-btn">{$t("retry")}</button>
       </div>
     {:else if stats}
       <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -154,7 +155,7 @@
             type="button"
             class="text-left np-surface bg-[var(--surface-bg)] border rounded-3xl p-5 relative overflow-hidden shadow-[0_8px_32px_var(--glass-shadow)] transition-colors {selectedPeriod ===
             key
-              ? 'border-blue-500/50 bg-blue-500/10 shadow-[0_0_0_1px_rgba(59,130,246,0.3),0_18px_40px_rgba(37,99,235,0.15)]'
+              ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
               : 'border-[var(--glass-border)] hover:bg-[var(--text-main)]/6'}"
             onclick={() => (selectedPeriod = key)}
           >
@@ -168,7 +169,7 @@
               <div
                 class="px-2.5 py-1 rounded-full text-[11px] font-bold tracking-wider {selectedPeriod ===
                 key
-                  ? 'bg-blue-500/20 text-blue-200 border border-blue-400/30'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent-border)]'
                   : 'bg-[var(--text-main)]/8 text-[var(--text-muted)] border border-[var(--glass-border)]'}"
               >
                 {period.completed_count}/{period.expected_count}
@@ -179,7 +180,7 @@
             </div>
             <div class="h-2.5 rounded-full bg-[var(--text-main)]/10 overflow-hidden border border-[var(--glass-border)]">
               <div
-                class="h-full rounded-full bg-gradient-to-r from-blue-400 to-indigo-500"
+                class="h-full rounded-full bg-gradient-to-r from-[var(--accent-strong)] to-[var(--accent)]"
                 style={`width: ${Math.max(0, Math.min(period.completion_rate_percentage, 100))}%`}
               ></div>
             </div>
@@ -254,7 +255,7 @@
                       </div>
                       <div class="h-3 w-full bg-[var(--text-main)]/10 rounded-full overflow-hidden border border-[var(--glass-border)]">
                         <div
-                          class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-blue-500 transition-all duration-1000"
+                          class="h-full rounded-full bg-gradient-to-r from-[var(--accent-strong)] to-[var(--accent)] transition-all duration-1000"
                           style={`width: ${Math.max(0, Math.min(point.completion_rate_percentage, 100))}%`}
                           in:slide={{ duration: 700, axis: "x" }}
                         ></div>

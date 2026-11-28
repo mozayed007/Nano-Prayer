@@ -7,7 +7,7 @@ NanoPrayer exposes an agent-facing layer for tools, MCP hosts, local automations
 - `nano-pray-core`: shared Rust domain engine for prayer times, Qibla, Hijri date, locations, config, reminders, and logs.
 - `nano-pray`: JSON CLI for shell tools and simple local agents.
 - `nano-pray-mcp`: MCP server exposing tools, resources, and prompts.
-- Desktop commands: Tauri and Electron both expose matching agent actions for next prayer, muting, and reminder updates.
+- The Tauri frontend uses private commands for Today, Calendar, Agenda, location, and reminders. Use the CLI or MCP interface for standalone automation. The desktop compass was removed in v0.1.7. Existing CLI and MCP Qibla contracts remain available.
 
 ## CLI
 
@@ -60,8 +60,8 @@ cargo run -p nano-pray-mcp
 ## Build And Cleanup
 
 ```powershell
-npm run build:all
-npm run build:all:compact
+npm run build
+cargo test --workspace --locked
 npm run prune:target -- -DryRun
 ```
 

@@ -1,617 +1,399 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { invoke } from "$lib/desktop/api";
-  import { fade, fly } from "svelte/transition";
-  import { cubicOut } from "svelte/easing";
-  import { currentPrayer, clockFormat } from "$lib/stores";
+  import { base } from "$app/paths";
+  import { getCurrentWindow, invoke } from "$lib/desktop/api";
+  import { clockFormat, language, prayerDisplay, t } from "$lib/stores";
+  import { calendarDayLabel } from "$lib/calendar-view";
+  import { wallTimeFormatter } from "$lib/locales";
+  import { prayerKeys, prayerName, type PrayerKey } from "$lib/messages";
 
-  interface PrayerTimes {
+  type PrayerTimes = Record<PrayerKey, string> & {
     date: string;
     location_name: string | null;
-    fajr: string;
-    sunrise: string;
-    dhuhr: string;
-    asr: string;
-    maghrib: string;
-    isha: string;
     current_prayer: string | null;
     next_prayer: string | null;
+    next_prayer_time: string | null;
+    next_prayer_is_listed: boolean;
     minutes_to_next: number | null;
-    qibla_direction: number;
-  }
+  };
+  type HijriDate = { formatted: string; formatted_arabic: string };
 
-  interface HijriDate {
-    year: number;
-    month: number;
-    day: number;
-    month_name: string;
-    formatted: string;
-    formatted_arabic: string;
-  }
-
-  let prayerTimes = $state<PrayerTimes | null>(null);
-  let hijriDate = $state<HijriDate | null>(null);
-  let loading = $state(true);
-  let error = $state<string | null>(null);
-  let isVisible = $state(true);
-  let timeString = $state("");
-  let currentDate = $state(new Date());
-  let isFetching = false;
-  let lastPrayer = $state<string | null>(null);
-  let rotationDegrees = $state(0);
-
-  // Helper to convert HH:MM to minutes from midnight
-  function timeStringToMinutes(timeStr: string): number {
-    if (!timeStr || timeStr === "--:--") return 0;
-    const [h, m] = timeStr.split(":").map(Number);
-    return h * 60 + m;
-  }
-
-  // Hourglass sand computations - cached and only recalculated when prayer times change
-  let hourglassProgress = $derived.by(() => {
-    // Only recalculate when prayerTimes reference changes, not on every tick
-    const pt = prayerTimes;
-    if (!pt || pt.minutes_to_next === null || pt.minutes_to_next === undefined) {
-      return 0;
-    }
-
-    if (!pt.current_prayer || !pt.next_prayer) {
-      return Math.max(0, Math.min(1, getProgress(pt.minutes_to_next) / 100));
-    }
-
-    // Attempt to calculate total time between current (previous) and next prayer
-    const currentKey = pt.current_prayer.toLowerCase() as keyof PrayerTimes;
-    const nextKey = pt.next_prayer.toLowerCase() as keyof PrayerTimes;
-
-    const currentTimeStr = pt[currentKey] as string;
-    const nextTimeStr = pt[nextKey] as string;
-
-    if (!currentTimeStr || !nextTimeStr || currentTimeStr === "--:--" || nextTimeStr === "--:--") {
-      return Math.max(0, Math.min(1, getProgress(pt.minutes_to_next) / 100));
-    }
-
-    const currentMins = timeStringToMinutes(currentTimeStr);
-    let nextMins = timeStringToMinutes(nextTimeStr);
-
-    // If next prayer is earlier in the day than current (e.g., Isha to Fajr next day)
-    if (nextMins <= currentMins) {
-      nextMins += 24 * 60;
-    }
-
-    const totalMinutes = nextMins - currentMins;
-    if (totalMinutes <= 0) return 1;
-
-    // Elapsed time is total time minus the remaining time
-    const elapsedMinutes = totalMinutes - pt.minutes_to_next;
-    const progress = elapsedMinutes / totalMinutes;
-
-    return Math.max(0, Math.min(1, progress));
-  });
-
-  $effect(() => {
-    if (prayerTimes?.next_prayer && prayerTimes.next_prayer !== lastPrayer) {
-      if (lastPrayer !== null) {
-        rotationDegrees += 180;
-      }
-      lastPrayer = prayerTimes.next_prayer;
-    }
-  });
-
-  const prayers = [
-    "fajr",
-    "sunrise",
-    "dhuhr",
-    "asr",
-    "maghrib",
-    "isha",
-  ] as const;
-
-  // Prayer icons (SVG paths)
-  const prayerIcons: Record<string, string> = {
-    fajr: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z", // Moon/Sun mix
-    sunrise:
-      "M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41", // Sun
-    dhuhr:
-      "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42", // Full Sun
-    asr: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5v2m0 18v2M4.22 4.22l1.42 1.42m12.72 12.72l1.42 1.42M1 12h2m18 0h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42", // Sun (same as Dhuhr for now, maybe lower)
-    maghrib: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z", // Sunset/Moon
-    isha: "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z", // Moon
+  type TodayExtras = {
+    moon_phase: string;
+    qiyam: { start: string; end: string; end_utc: string } | null;
   };
 
-  let hijriOffset = $state(0);
+  let extras = $state<TodayExtras | null>(null);
+  let extrasDay: string | undefined;
+  let extrasRefreshAt = 0;
+  let schedule = $state<PrayerTimes | null>(null);
+  let hijri = $state<HijriDate | null>(null);
+  let error = $state<string | null>(null);
+  let now = $state(new Date());
+  const timeZone = $derived($prayerDisplay?.timezone);
+  let fetching = false;
+  let hijriDay: string | undefined;
+  let hijriPending: string | undefined;
 
-  async function loadData() {
-    const isDesktop =
-      typeof window !== "undefined" &&
-      ("__TAURI_INTERNALS__" in window ||
-        "electronAPI" in window);
+  const civilDate = $derived(new Intl.DateTimeFormat($language, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+    calendar: "gregory",
+  }));
+  const displayedDate = $derived(
+    schedule ? civilDate.format(new Date(schedule.date + "T00:00:00Z")) : "",
+  );
+  const currentTime = $derived(
+    now.toLocaleTimeString($language, {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: $clockFormat !== "hour24",
+      timeZone,
+    }),
+  );
+  const next = $derived(schedule?.next_prayer_is_listed ? schedule.next_prayer?.toLowerCase() : undefined);
+  const current = $derived(schedule?.current_prayer?.toLowerCase());
+  const formatPrayerTime = $derived(wallTimeFormatter($language, $clockFormat));
+  const hoursFormat = $derived(new Intl.NumberFormat($language, { style: "unit", unit: "hour", unitDisplay: "narrow" }));
+  const minutesFormat = $derived(new Intl.NumberFormat($language, { style: "unit", unit: "minute", unitDisplay: "narrow" }));
 
-    if (!isDesktop) {
-      error =
-        "Desktop runtime not available. Please run the desktop application or use `npm run tauri:dev` for Tauri.";
-      loading = false;
-      return;
-    }
+  function formatCountdown(minutes: number) {
+    if (minutes < 1) return "<" + minutesFormat.format(1);
+    const hours = Math.floor(minutes / 60);
+    return hours ? hoursFormat.format(hours) + " " + minutesFormat.format(minutes % 60) : minutesFormat.format(minutes);
+  }
 
-    if (isFetching) return;
-    isFetching = true;
-
+  async function refresh() {
+    if (fetching) return;
+    fetching = true;
     try {
-      // Fetch Prayer Times from Rust Backend
-      const times = await invoke<PrayerTimes>("get_prayer_times", {});
-      prayerTimes = times;
-      $currentPrayer = times.next_prayer;
-
-      // Try fetching Aladhan Hijri Date online, applying the user's offset
-      let hijriDateData: HijriDate | null = null;
-      try {
-        // Apply the offset to the date we look up, so Aladhan returns the right day
-        const lookupDate = new Date();
-        lookupDate.setDate(lookupDate.getDate() + hijriOffset);
-        const dd = String(lookupDate.getDate()).padStart(2, "0");
-        const mm = String(lookupDate.getMonth() + 1).padStart(2, "0");
-        const yyyy = lookupDate.getFullYear();
-
-        const response = await fetch(
-          `http://api.aladhan.com/v1/gToH/${dd}-${mm}-${yyyy}`,
-        );
-        if (response.ok) {
-          const data = await response.json();
-          const hd = data.data.hijri;
-          hijriDateData = {
-            year: parseInt(hd.year),
-            month: hd.month.number,
-            day: parseInt(hd.day),
-            month_name: hd.month.en,
-            formatted: `${parseInt(hd.day)} ${hd.month.en} ${hd.year}`,
-            formatted_arabic: `${hd.day} ${hd.month.ar} ${hd.year}`,
-          };
-        }
-      } catch (err) {
-        console.warn(
-          "Could not fetch online hijri date, falling back to local computation:",
-          err,
-        );
-      }
-
-      // Fallback to local Rust computation, passing the offset
-      if (!hijriDateData) {
-        hijriDateData = await invoke<HijriDate>("get_hijri_date", {
-          offsetDays: hijriOffset,
-        });
-      }
-
-      hijriDate = hijriDateData;
+      now = new Date();
+      const result = await invoke<PrayerTimes>("get_prayer_times");
+      schedule = result;
       error = null;
+      if (extrasDay !== result.date || Date.now() >= extrasRefreshAt) {
+        try {
+          const update = await invoke<TodayExtras>("get_today_extras");
+          const lunarRefresh = Date.now() + 60 * 60_000;
+          extras = update;
+          extrasDay = result.date;
+          extrasRefreshAt = update.qiyam
+            ? Math.min(lunarRefresh, Date.parse(update.qiyam.end_utc))
+            : lunarRefresh;
+        } catch (error) {
+          console.warn("Day details unavailable:", error);
+          extrasRefreshAt = Date.now() + 5 * 60_000;
+          extrasDay = result.date;
+        }
+      }
     } catch (e) {
       error = String(e);
     } finally {
-      loading = false;
-      isFetching = false;
+      fetching = false;
     }
   }
 
-  function formatPrayerTime(timeStr: string): string {
-    if (!timeStr || timeStr === "--:--") return timeStr;
-    const [h, m] = timeStr.split(":").map(Number);
-    if ($clockFormat === "hour24") return timeStr;
-
-    const hour = h % 12 || 12;
-    const ampm = h >= 12 ? "PM" : "AM";
-    return `${hour}:${m.toString().padStart(2, "0")} ${ampm}`;
-  }
-
-  function formatMinutes(minutes: number): string {
-    const h = Math.floor(minutes / 60);
-    const m = minutes % 60;
-    if (h > 0) {
-      return `${h}h ${m}m`;
-    }
-    return `${m}m`;
-  }
-
-  function getProgress(minutes: number | null): number {
-    if (minutes === null) return 0;
-    // Max is about 3 hours (180 min) for the visual ring
-    return Math.max(0, Math.min(100, ((180 - minutes) / 180) * 100));
-  }
-
-  function updateTime() {
-    const now = new Date();
-    timeString = now.toLocaleTimeString("en-US", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: $clockFormat !== "hour24",
+  $effect(() => {
+    const day = schedule?.date;
+    if (!$prayerDisplay?.showHijri || !day || day === hijriDay || day === hijriPending) return;
+    hijriPending = day;
+    void invoke<HijriDate>("get_hijri_date").then((date) => {
+      if (schedule?.date !== day) return;
+      hijri = date;
+      hijriDay = day;
+    }).catch(() => {}).finally(() => {
+      if (hijriPending === day) hijriPending = undefined;
     });
-    currentDate = now;
-  }
+  });
 
   onMount(() => {
-    // Load config first so hijriOffset and clockFormat are set before loadData runs
-    invoke("get_config")
-      .then((cfg: any) => {
-        if (cfg?.appearance?.clock_format) {
-          $clockFormat = cfg.appearance.clock_format;
-        }
-        // Prefer per-location moon-sighting offset when set
-        const loc = cfg?.locations?.[cfg?.current_location_index ?? 0];
-        if (typeof loc?.hijri_offset === "number") {
-          hijriOffset = loc.hijri_offset;
-        } else if (typeof cfg?.hijri_offset === "number") {
-          hijriOffset = cfg.hijri_offset;
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        loadData();
-      });
+    let disposed = false;
+    let windowVisible = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unlisten: (() => void) | undefined;
+    const win = getCurrentWindow();
 
-    // Initial time update
-    updateTime();
+    function scheduleRefresh() {
+      clearTimeout(timer);
+      if (disposed || !windowVisible || document.hidden) return;
+      void refresh();
+      timer = setTimeout(scheduleRefresh, 60_000 - (Date.now() % 60_000) + 50);
+    }
 
-    // Clock shows HH:MM only – tick once per minute (aligned), not every second.
-    let clockInterval: ReturnType<typeof setInterval> | undefined;
-    const armClock = () => {
-      if (clockInterval) clearInterval(clockInterval);
-      const msToNextMinute = 60_000 - (Date.now() % 60_000) + 50;
-      setTimeout(() => {
-        if (isVisible) updateTime();
-        clockInterval = setInterval(() => {
-          if (isVisible) updateTime();
-        }, 60_000);
-      }, msToNextMinute);
-    };
-    armClock();
-
-    // Refresh prayer times every minute when visible
-    const refreshInterval = setInterval(() => {
-      if (isVisible) {
-        loadData();
+    void (async () => {
+      let visibilityChanged = false;
+      const stop = await win.onVisibilityChanged(({ visible }) => {
+        visibilityChanged = true;
+        windowVisible = visible;
+        scheduleRefresh();
+      }).catch(() => undefined);
+      if (disposed) {
+        stop?.();
+        return;
       }
-    }, 60_000);
+      unlisten = stop;
+      const visible = await win.isVisible().catch(() => true);
+      if (!visibilityChanged) windowVisible = visible;
+      scheduleRefresh();
+    })();
 
-    // Handle visibility changes
-    const handleVisibilityChange = () => {
-      isVisible = document.visibilityState === "visible";
-      if (isVisible) {
-        // Immediate update when becoming visible
-        updateTime();
-        loadData();
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-
+    document.addEventListener("visibilitychange", scheduleRefresh);
     return () => {
-      if (clockInterval) clearInterval(clockInterval);
-      clearInterval(refreshInterval);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      disposed = true;
+      clearTimeout(timer);
+      unlisten?.();
+      document.removeEventListener("visibilitychange", scheduleRefresh);
     };
   });
 </script>
 
 <svelte:head>
-  <title>NanoPrayer</title>
+  <title>{$t("today")} · NanoPrayer</title>
 </svelte:head>
 
-{#if loading}
-  <div
-    class="flex items-center justify-center h-full min-h-[220px]"
-    transition:fade
-    aria-live="polite"
-    role="status"
-  >
-    <div class="glass-card p-8 rounded-2xl">
-      <p class="text-center text-lg text-[var(--text-main)]">
-        Loading prayer times…
-      </p>
+<div class="today-page">
+  <header class="today-header">
+    <div>
+      <h1>{$t("today")}</h1>
+      {#if schedule}<p>{displayedDate}</p>{/if}
     </div>
-  </div>
-{:else if error}
-  <div
-    class="flex items-center justify-center h-full min-h-[220px]"
-    transition:fade
-    aria-live="polite"
-    role="alert"
-  >
-    <div class="glass-card p-8 rounded-2xl border-red-500 border">
-      <p class="text-center text-red-300 mb-4">Error: {error}</p>
-      <button
-        type="button"
-        onclick={loadData}
-        class="w-full bg-white/20 hover:bg-white/30 py-2 rounded-lg transition text-[var(--text-main)]"
-        >Retry</button
-      >
+    {#if ($prayerDisplay?.showHijri && hijri) || extras}
+      <div class="hijri">
+        {#if $prayerDisplay?.showHijri && hijri}
+          {#if $language !== "ar" || !$prayerDisplay.showArabic}<bdi lang="en" dir="ltr">{hijri.formatted}</bdi>{/if}
+          {#if $prayerDisplay.showArabic}<span lang="ar" dir="rtl">{hijri.formatted_arabic}</span>{/if}
+        {/if}
+        {#if extras}
+          <span class="moon-phase" title={$t("moonPhase")}>
+            <span aria-hidden="true">◒</span>
+            <bdi>{calendarDayLabel($language, extras.moon_phase)}</bdi>
+          </span>
+        {/if}
+      </div>
+    {/if}
+  </header>
+
+  {#if error}
+    <div class="np-surface load-state" role="alert">
+      <div><strong>{$t("unavailable")}</strong><p dir="auto">{error}</p></div>
+      <button class="quiet-button" type="button" onclick={refresh}>{$t("retry")}</button>
     </div>
-  </div>
-{:else}
-  <div
-    class="praytime-page flex flex-col gap-[clamp(0.25rem,1.5vmin,0.5rem)] h-full min-h-0 max-w-6xl mx-auto w-full pt-[clamp(0.25rem,1vmin,0.5rem)] pb-[clamp(0.25rem,1.5vmin,0.5rem)] overflow-hidden"
-    in:fade={{ duration: 500 }}
-  >
-    <!-- Header -->
-    <header
-      class="flex flex-col md:flex-row justify-between items-end gap-[clamp(0.5rem,1.5vmin,1.25rem)] px-[clamp(0.75rem,3vmin,2rem)] relative mb-[clamp(0.25rem,1.5vmin,0.5rem)] flex-shrink-0"
-    >
-      <div class="z-10 min-w-0 flex-1 w-full text-center md:text-left">
-        <h1
-          class="city-title text-[clamp(1.5rem,6vmin,3rem)] font-black tracking-tighter text-[var(--text-main)] drop-shadow-sm truncate"
-          title={prayerTimes?.location_name || "Location"}
-        >
-          {prayerTimes?.location_name || "Location"}
-        </h1>
-        <p
-          class="text-[var(--text-muted)] mt-[clamp(0.125rem,0.5vmin,0.25rem)] font-medium tracking-wider uppercase text-[clamp(0.6rem,1.8vmin,0.75rem)]"
-        >
-          {currentDate.toLocaleDateString("en-US", {
-            weekday: "long",
-            year: "numeric",
-            month: "long",
-            day: "numeric",
-          })}
-        </p>
-      </div>
-      <div
-        class="text-center md:text-right w-full md:w-auto z-10 hidden sm:block self-start lg:self-auto"
-      >
-        <p
-          class="text-[clamp(1rem,3vmin,1.5rem)] font-bold tracking-tight text-[var(--text-main)]/90"
-        >
-          {hijriDate?.formatted}
-        </p>
-        <p
-          class="text-[var(--text-muted)] font-arabic text-[clamp(0.875rem,2.5vmin,1.25rem)] mt-[clamp(0.125rem,0.5vmin,0.25rem)]"
-        >
-          {hijriDate?.formatted_arabic}
-        </p>
-      </div>
-    </header>
-
-    <div
-      class="grid grid-cols-1 lg:grid-cols-12 gap-[clamp(0.5rem,2vmin,1rem)] flex-1 min-h-0"
-    >
-      <!-- Left Column: Timer & Info -->
-      <div
-        class="flex flex-col gap-[clamp(0.5rem,1.5vmin,0.75rem)] lg:col-span-6 xl:col-span-7 h-full min-h-0"
-      >
-        <!-- Countdown Card -->
-        <div
-          class="countdown-card np-surface bg-[var(--surface-bg)] border border-[var(--glass-border)] p-[clamp(0.5rem,3vmin,1.25rem)] rounded-[clamp(1rem,4vmin,2rem)] flex flex-col items-center justify-center relative overflow-hidden flex-1 min-h-0 shadow-[0_8px_32px_var(--glass-shadow)] group"
-        >
-          <div
-            class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[150%] md:w-[120%] aspect-square bg-[radial-gradient(circle,rgba(255,255,255,0.1)_0%,transparent_70%)] opacity-50 group-hover:opacity-100 transition-opacity duration-1000 pointer-events-none clamp-size"
-          ></div>
-
-          <div
-            class="relative z-10 text-center flex flex-col items-center w-full"
-          >
-            <div
-              class="bg-[var(--glass-bg)] border border-[var(--glass-border)] px-[clamp(0.75rem,4vmin,1.5rem)] py-[clamp(0.25rem,1.5vmin,0.5rem)] rounded-[clamp(1rem,4vmin,2rem)] mb-[clamp(0.25rem,1.5vmin,0.5rem)] shadow-inner"
-            >
-              <span
-                class="text-[clamp(0.75rem,3vmin,1.125rem)] font-mono font-medium tracking-widest text-[var(--text-main)]/90 drop-shadow-[0_0_8px_rgba(255,255,255,0.1)]"
-              >
-                {timeString}
-              </span>
-            </div>
-
-            {#if prayerTimes?.next_prayer && prayerTimes?.minutes_to_next !== null}
-              <div
-                class="relative flex items-center justify-center min-h-0 flex-1 max-h-[40vh]"
-                role="timer"
-                aria-label="{prayerTimes.minutes_to_next} minutes until {prayerTimes.next_prayer}"
-              >
-                <!-- Enhanced Progress Ring / Circular Hourglass -->
-                <svg
-                  class="ring-visual w-[clamp(8rem,45vmin,18rem)] max-w-full aspect-square drop-shadow-[0_0_30px_rgba(96,165,250,0.15)] p-[clamp(0.25rem,1vmin,0.5rem)] transition-transform duration-1000 ease-in-out"
-                  style="transform: rotate({rotationDegrees}deg) scale(1);"
-                  viewBox="0 0 288 288"
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <linearGradient
-                      id="sand-gradient"
-                      x1="0%"
-                      y1="0%"
-                      x2="0%"
-                      y2="100%"
-                    >
-                      <stop offset="0%" stop-color="#3b82f6" />
-                      <stop offset="100%" stop-color="#8b5cf6" />
-                    </linearGradient>
-                    <clipPath id="circle-clip">
-                      <circle cx="144" cy="144" r="130" />
-                    </clipPath>
-                  </defs>
-
-                  <!-- Ring Outline -->
-                  <circle
-                    cx="144"
-                    cy="144"
-                    r="130"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    fill="transparent"
-                    class="text-[var(--text-main)]/10"
-                  />
-
-                  <!-- Sand Accumulation (Bottom of circle) -->
-                  <rect
-                    x="14"
-                    y={274 - 130 * 2 * hourglassProgress}
-                    width="260"
-                    height={130 * 2 * hourglassProgress}
-                    fill="url(#sand-gradient)"
-                    opacity="0.2"
-                    clip-path="url(#circle-clip)"
-                    class="transition-all duration-1000"
-                  />
-
-                  <!-- Progress Path (Outer Border) -->
-                  <circle
-                    cx="144"
-                    cy="144"
-                    r="130"
-                    stroke="url(#sand-gradient)"
-                    stroke-width="8"
-                    fill="transparent"
-                    stroke-linecap="round"
-                    class="transition-all duration-1000 ease-out -rotate-90 origin-center"
-                    stroke-dasharray={2 * Math.PI * 130}
-                    stroke-dashoffset={2 *
-                      Math.PI *
-                      130 *
-                      (1 - hourglassProgress)}
-                  />
-                </svg>
-
-                <div
-                  class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none"
-                  aria-hidden="true"
-                >
-                  <span
-                    class="minutes-text text-[clamp(1.5rem,8vmin,3.5rem)] font-black tracking-tighter text-[var(--text-main)] drop-shadow-lg leading-none"
-                    >{formatMinutes(prayerTimes.minutes_to_next)}</span
-                  >
-                  <span
-                    class="text-[var(--text-muted)] text-[clamp(0.5rem,1.8vmin,0.75rem)] uppercase tracking-[0.2em] mt-[clamp(0.125rem,0.5vmin,0.25rem)] font-bold"
-                    >Until {prayerTimes.next_prayer}</span
-                  >
-                </div>
-              </div>
-
-              <div
-                class="mt-[clamp(0.25rem,1.5vh,0.5rem)] flex items-center justify-center gap-[clamp(0.25rem,1vh,0.5rem)] bg-[var(--glass-bg)] px-[clamp(0.5rem,3vh,0.75rem)] py-[clamp(0.25rem,1.2vh,0.5rem)] rounded-[clamp(0.5rem,2vh,0.75rem)] border border-[var(--glass-border)] w-full max-w-[14rem] shadow-inner flex-shrink-0"
-              >
-                <div
-                  class="w-[clamp(0.4rem,1.5vh,0.6rem)] h-[clamp(0.4rem,1.5vh,0.6rem)] rounded-full {prayerTimes.current_prayer
-                    ? 'bg-emerald-400'
-                    : 'bg-[var(--text-main)]/30'}"
-                ></div>
-                <p
-                  class="text-[var(--text-muted)] font-medium tracking-wide text-[clamp(0.7rem,2.2vh,0.875rem)] w-full text-center md:text-left"
-                >
-                  Current: <span
-                    class="text-[var(--text-main)] font-bold capitalize"
-                    >{prayerTimes.current_prayer || "None"}</span
-                  >
-                </p>
-              </div>
+  {:else if !schedule}
+    <p class="np-surface load-state" role="status">{$t("loadingTimes")}</p>
+  {:else}
+    <div class="today-grid">
+      <section class="np-surface np-gradient-panel next-panel" aria-labelledby="next-prayer">
+        <div class="next-content">
+          <div class="next-heading">
+            <p>{$t("nextPrayer")}</p>
+            <h2 id="next-prayer">{schedule.next_prayer ? prayerName($language, schedule.next_prayer) : $t("unavailable")}</h2>
+            {#if schedule.minutes_to_next !== null}
+              <p role="timer" aria-labelledby="next-prayer" class="countdown">
+                <bdi>{formatCountdown(schedule.minutes_to_next)}</bdi>
+              </p>
+            {/if}
+            {#if !schedule.next_prayer_is_listed && schedule.next_prayer_time}
+              <p class="next-exact-time"><bdi>{formatPrayerTime(schedule.next_prayer_time)}</bdi></p>
             {/if}
           </div>
+          <img class="prayer-screen" src={base + "/illustrations/prayer-screen.webp"} width="288" height="432" alt="" decoding="async" fetchpriority="low" />
         </div>
-      </div>
+        <div class="next-footer">
+          <div>
+            <span>{$t("prayerLocation")}</span>
+            <a href="/settings"><bdi>{schedule.location_name ?? $t("chooseLocation")}</bdi></a>
+          </div>
+          <div>
+            <span>{$t(timeZone ? "localTime" : "pcTime")}</span>
+            <strong class="tabular-nums"><bdi>{currentTime}</bdi></strong>
+          </div>
+        </div>
+      </section>
 
-      <!-- Right Column: Prayer List -->
-      <div
-        class="daily-card np-surface bg-[var(--surface-bg)] border border-[var(--glass-border)] p-[clamp(0.5rem,2vh,1rem)] rounded-[clamp(1rem,4vh,2rem)] flex flex-col lg:col-span-6 xl:col-span-5 relative overflow-hidden shadow-[0_8px_32px_var(--glass-shadow)] flex-1 min-h-[40vh]"
-      >
-        <div
-          class="absolute right-0 top-0 w-[120%] lg:w-[100%] aspect-square bg-[radial-gradient(circle,rgba(255,255,255,0.05)_0%,transparent_70%)] pointer-events-none -translate-y-1/2"
-        ></div>
-
-        <h2
-          class="text-[clamp(0.875rem,3vh,1.125rem)] font-bold tracking-tight mb-[clamp(0.125rem,1vh,0.5rem)] px-[clamp(0.25rem,1vh,0.5rem)] text-[var(--text-main)]/90 flex-shrink-0"
-        >
-          Daily Times
-        </h2>
-
-        <div
-          class="relative z-10 flex-1 flex flex-col justify-between gap-[clamp(0.125rem,1vh,0.5rem)] overflow-hidden"
-          role="list"
-          aria-label="Daily prayer times"
-        >
-          {#each prayers as prayer, i}
-            {@const time = prayerTimes?.[prayer] || "--:--"}
-            {@const isCurrent =
-              prayerTimes?.current_prayer?.toLowerCase() === prayer}
-            {@const isNext = prayerTimes?.next_prayer?.toLowerCase() === prayer}
-
-            <div
-              class="flex items-center justify-between p-[clamp(0.25rem,1.5vh,0.75rem)] rounded-[clamp(0.5rem,2vh,0.75rem)] transition-all duration-500 ease-out group relative overflow-hidden flex-1 min-h-0
-                 {isCurrent
-                ? 'bg-[var(--text-main)]/10 shadow-[0_4px_24px_var(--glass-shadow)] border border-[var(--glass-border)] scale-[1.02]'
-                : 'bg-[var(--text-main)]/5 border border-transparent hover:bg-[var(--text-main)]/10 hover:border-[var(--glass-border)]'} 
-                 {isNext ? 'bg-blue-500/10 border-blue-500/30' : ''}"
-              style="transition-delay: {i * 40}ms"
-              in:fly={{ x: 20, duration: 600, delay: i * 80 }}
-              role="listitem"
-            >
-              <!-- Inner glow for current prayer -->
-              {#if isCurrent}
-                <div
-                  class="absolute inset-0 bg-gradient-to-r from-white/10 to-transparent opacity-50 pointer-events-none"
-                ></div>
-              {/if}
-
-              <div
-                class="flex items-center gap-[clamp(0.5rem,2.5vh,1.25rem)] relative z-10 min-w-0"
-              >
-                <div
-                  class="w-[clamp(1.5rem,5.5vh,2.5rem)] h-[clamp(1.5rem,5.5vh,2.5rem)] flex items-center justify-center rounded-lg transition-colors duration-300
-                    {isCurrent
-                    ? 'bg-[var(--text-main)] text-[var(--on-text-main)] shadow-lg shadow-[var(--text-main)]/20'
-                    : 'bg-[var(--text-main)]/5 text-[var(--text-main)]/60 group-hover:bg-[var(--text-main)]/10 group-hover:text-[var(--text-main)] border border-[var(--glass-border)]'}"
-                >
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    width="100%"
-                    height="100%"
-                    class="w-[50%] h-[50%]"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d={prayerIcons[prayer]} />
-                  </svg>
-                </div>
-                <div class="min-w-0 flex items-center justify-center">
-                  <div
-                    class="flex items-center gap-[clamp(0.25rem,1vh,0.75rem)]"
-                  >
-                    <p
-                      class="font-bold capitalize text-[clamp(0.75rem,2.8vh,1.1rem)] tracking-wide truncate {isCurrent
-                        ? 'text-[var(--text-main)] drop-shadow-md'
-                        : 'text-[var(--text-main)]/80'}"
-                    >
-                      {prayer}
-                    </p>
-                    {#if isCurrent}
-                      <span
-                        class="text-[clamp(0.4rem,1.2vh,0.625rem)] font-bold uppercase tracking-wider bg-emerald-500/20 px-[clamp(0.2rem,1vh,0.5rem)] py-[clamp(0.125rem,0.5vh,0.125rem)] rounded-full ring-1 ring-emerald-500/50 text-emerald-300 shadow-[0_0_10px_rgba(16,185,129,0.3)]"
-                        >Now</span
-                      >
-                    {:else if isNext}
-                      <span
-                        class="text-[clamp(0.4rem,1.2vh,0.625rem)] font-bold uppercase tracking-wider bg-indigo-500/30 px-[clamp(0.2rem,1vh,0.5rem)] py-[clamp(0.125rem,0.5vh,0.125rem)] rounded-full text-indigo-200 ring-1 ring-indigo-500/50"
-                        >Next</span
-                      >
-                    {/if}
-                  </div>
-                </div>
-              </div>
-              <span
-                class="text-[clamp(0.7rem,2.8vh,1rem)] font-mono tracking-wider relative z-10 whitespace-nowrap {isCurrent
-                  ? 'font-black text-[var(--text-main)]'
-                  : 'font-medium text-[var(--text-main)]/70'}"
-                >{formatPrayerTime(time)}</span
-              >
-            </div>
+      <section class="daily-panel" aria-labelledby="daily-times">
+        <header>
+          <h2 id="daily-times">{$t("prayerTimetable")}</h2>
+          <a href="/schedule">{$t("viewMonth")}</a>
+        </header>
+        <ul>
+          {#each prayerKeys as key (key)}
+            <li class:current={current === key} class:next={next === key}>
+              <span class="prayer-name">{prayerName($language, key)}</span>
+              {#if current === key}<span class="prayer-status">{$t("current")}</span>
+              {:else if next === key}<span class="prayer-status">{$t("next")}</span>{/if}
+              <bdi class="prayer-time">{schedule[key] ? formatPrayerTime(schedule[key]) : $t("unavailable")}</bdi>
+            </li>
           {/each}
-        </div>
-      </div>
+          {#if extras?.qiyam}
+            <li class="qiyam-time">
+              <span class="prayer-name">{$t("qiyam")}</span>
+              <span class="qiyam-hours">
+                <bdi class="prayer-time">{formatPrayerTime(extras.qiyam.start)}</bdi>
+                <small>{$t("endsAtFajr")} <bdi>{formatPrayerTime(extras.qiyam.end)}</bdi></small>
+              </span>
+            </li>
+          {/if}
+        </ul>
+      </section>
     </div>
-  </div>
-{/if}
+  {/if}
+</div>
 
 <style>
-  /* Font for Arabic */
-  .font-arabic {
-    font-family: "Segoe UI", Tahoma, Geneva, Verdana, "Amiri",
-      "Traditional Arabic", serif;
+  .today-page {
+    container-type: inline-size;
+    width: min(100%, 70rem);
+    margin-inline: auto;
+  }
+
+  .today-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: 0.625rem 1.5rem;
+    margin-block: 0.75rem 1.625rem;
+  }
+
+  .today-header h1 {
+    font-size: clamp(1.65rem, 2.7vw, 2.125rem);
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.04em;
+  }
+
+  .today-header p,
+  .hijri {
+    color: var(--text-muted);
+    margin-top: 0.375rem;
+  }
+
+  .hijri { display: grid; gap: 0.125rem; text-align: end; }
+  .hijri [lang="ar"] { color: var(--text-main); }
+
+  .today-grid {
+    display: grid;
+    gap: clamp(1.25rem, 3vw, 2rem);
+    align-items: start;
+  }
+
+  .next-panel {
+    background: var(--panel-fill);
+    border-color: var(--hairline);
+    border-radius: 1.25rem;
+    padding: clamp(1rem, 3vw, 1.75rem);
+    display: grid;
+    gap: 1rem;
+  }
+
+  .next-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(4rem, 15vw, 9rem);
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 11rem;
+  }
+
+  .prayer-screen {
+    justify-self: end;
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .next-heading > p:first-child { color: var(--text-muted); font-weight: 600; }
+  .next-heading h2 {
+    text-transform: capitalize;
+    font-size: clamp(1.875rem, 4.8vw, 3.375rem);
+    line-height: 1.12;
+    overflow-wrap: anywhere;
+    font-weight: 720;
+  }
+
+  .countdown {
+    margin-top: 0.5rem;
+    color: var(--text-main);
+    font-size: clamp(1.125rem, 3vw, 1.625rem);
+    font-variant-numeric: tabular-nums;
+    font-weight: 650;
+  }
+
+  .next-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: start;
+    gap: 0.75rem;
+    border-top: 1px solid var(--hairline);
+    padding-top: 0.875rem;
+  }
+
+  .next-footer span { display: block; color: var(--text-muted); font-size: 0.8125rem; margin-bottom: 0.25rem; }
+  .next-footer div:last-child { text-align: end; white-space: nowrap; }
+  .next-footer a { font-weight: 650; overflow-wrap: anywhere; }
+
+  .daily-panel { padding-block: 0.25rem; }
+  .daily-panel header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.375rem 0.75rem;
+    padding: 0.375rem 0 0.875rem;
+  }
+  .daily-panel h2 { font-size: 1.125rem; font-weight: 680; }
+  .daily-panel a { color: var(--accent); font-size: 0.875rem; text-underline-offset: 0.2em; }
+  a:hover { text-decoration: underline; }
+
+  .daily-panel li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 0.625rem;
+    align-items: center;
+    padding: 0.5rem 0.625rem;
+    min-height: 2.75rem;
+    border-bottom: 1px solid var(--hairline);
+    border-inline-start: 2px solid transparent;
+  }
+
+  .daily-panel li:last-child { border-bottom: 0; }
+  .daily-panel li.current { background: var(--surface-raised); }
+  .daily-panel li.next { background: var(--accent-soft); border-inline-start-color: var(--accent); color: var(--accent); font-weight: 650; }
+  .next-exact-time { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .moon-phase { color: var(--text-muted); font-size: 0.8rem; }
+  .moon-phase > span { color: var(--accent); margin-inline-end: 0.25rem; }
+  .qiyam-time { align-items: start; }
+  .qiyam-hours { grid-column: 3; text-align: end; }
+  .qiyam-hours small { display: block; color: var(--text-muted); font-size: 0.72rem; padding-block-start: 0.2rem; }
+  .prayer-time { grid-column: 3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .prayer-name { text-transform: capitalize; }
+  .prayer-status { color: var(--text-muted); font-size: 0.75rem; }
+
+  .load-state {
+    padding: 1rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+  }
+
+  .load-state p { color: var(--danger); overflow-wrap: anywhere; }
+  .quiet-button {
+    background: var(--surface-raised);
+    padding: 0.375rem 0.875rem;
+    border: 1px solid var(--hairline);
+    border-radius: 0.5rem;
+    cursor: pointer;
+  }
+
+  @container (min-width: 46rem) {
+    .today-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+  }
+
+  @container (max-width: 26rem) {
+    .next-content { min-height: 7.5rem; }
+    .today-header { margin-block: 0.375rem 1rem; }
   }
 </style>

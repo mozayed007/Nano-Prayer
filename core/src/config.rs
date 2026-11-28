@@ -79,20 +79,12 @@ fn default_true() -> bool {
 /// Audio settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioSettings {
-    pub default_adhan: Option<PathBuf>,
     pub global_volume: f32,
-    pub fade_in_seconds: u32,
-    pub adhan_for_all: bool,
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self {
-            default_adhan: None,
-            global_volume: 0.7,
-            fade_in_seconds: 3,
-            adhan_for_all: false,
-        }
+        Self { global_volume: 0.7 }
     }
 }
 
@@ -129,7 +121,11 @@ pub enum VisualMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppearanceSettings {
     pub theme: Theme,
+    #[serde(default = "default_language")]
+    pub language: String,
     pub accent_color: String,
+    #[serde(default)]
+    pub panel_gradient: Option<PanelGradient>,
     pub clock_format: ClockFormat,
     pub show_arabic: bool,
     #[serde(default)]
@@ -139,11 +135,24 @@ pub struct AppearanceSettings {
     pub font_scale: f32,
 }
 
+fn default_language() -> String {
+    "en".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelGradient {
+    pub enabled: bool,
+    pub start_color: String,
+    pub end_color: String,
+}
+
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: Theme::default(),
-            accent_color: "#2196F3".to_string(),
+            language: default_language(),
+            accent_color: "#7891df".to_string(),
+            panel_gradient: None,
             clock_format: ClockFormat::default(),
             show_arabic: true,
             animations_enabled: false,
@@ -195,6 +204,8 @@ pub struct AppConfig {
     pub high_latitude_rule: HighLatitudeRule,
 
     pub prayer_adjustments: PrayerAdjustments,
+    #[serde(default)]
+    pub qiyam_start_offset_minutes: i32,
     pub hijri_offset: i32,
     pub show_hijri: bool,
     pub reminders: HashMap<String, ReminderConfig>,
@@ -214,6 +225,7 @@ impl Default for AppConfig {
         reminders.insert("asr".to_string(), ReminderConfig::default());
         reminders.insert("maghrib".to_string(), ReminderConfig::default());
         reminders.insert("isha".to_string(), ReminderConfig::default());
+        reminders.insert("qiyam".to_string(), Self::default_reminder_for("qiyam"));
 
         Self {
             locations: Vec::new(),
@@ -223,6 +235,7 @@ impl Default for AppConfig {
             high_latitude_rule: HighLatitudeRule::default(),
 
             prayer_adjustments: PrayerAdjustments::default(),
+            qiyam_start_offset_minutes: 0,
             hijri_offset: 0,
             show_hijri: true,
             reminders,
@@ -300,7 +313,23 @@ impl AppConfig {
     }
 
     pub fn reminder_for(&self, prayer: &str) -> ReminderConfig {
-        self.reminders.get(prayer).cloned().unwrap_or_default()
+        self.reminders
+            .get(prayer)
+            .cloned()
+            .unwrap_or_else(|| Self::default_reminder_for(prayer))
+    }
+
+    fn default_reminder_for(prayer: &str) -> ReminderConfig {
+        if prayer == "qiyam" {
+            return ReminderConfig {
+                enabled: false,
+                before_enabled: false,
+                play_adhan: false,
+                after_enabled: false,
+                ..ReminderConfig::default()
+            };
+        }
+        ReminderConfig::default()
     }
 
     pub fn set_reminder(&mut self, prayer: &str, config: ReminderConfig) {
@@ -334,5 +363,22 @@ mod tests {
         let fajr_reminder = config.reminder_for("fajr");
         assert!(fajr_reminder.enabled);
         assert_eq!(fajr_reminder.minutes_before, 15);
+    }
+
+    #[test]
+    fn qiyam_alert_is_disabled_for_new_and_existing_configs() {
+        let config = AppConfig::default();
+        assert!(!config.reminder_for("qiyam").enabled);
+
+        let mut legacy = serde_json::to_value(config).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("qiyam_start_offset_minutes");
+        legacy["reminders"].as_object_mut().unwrap().remove("qiyam");
+        let migrated: AppConfig = serde_json::from_value(legacy).unwrap();
+
+        assert_eq!(migrated.qiyam_start_offset_minutes, 0);
+        assert!(!migrated.reminder_for("qiyam").enabled);
     }
 }

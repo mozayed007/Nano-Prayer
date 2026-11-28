@@ -1,15 +1,14 @@
 use crate::audio::AudioState;
 use crate::commands::{ActiveAlertPayload, AppState};
-use chrono::{DateTime, Local, NaiveDate};
+use chrono::{DateTime, NaiveDate, Utc};
 use nano_pray_core::config::{AppConfig, ReminderConfig};
-use nano_pray_core::prayer::{Prayer, PrayerCalculator, PrayerInfo};
+use nano_pray_core::prayer::{Prayer, PrayerInfo, PrayerTimes, QiyamWindow};
 use nano_pray_core::reminder::{adaptive_scheduler_sleep_secs, is_quiet_hour};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use tauri::Emitter;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
-use tokio::time::sleep;
 
 #[derive(Clone, serde::Serialize)]
 pub struct PrayerAlertPayload {
@@ -21,14 +20,47 @@ pub struct PrayerAlertPayload {
 
 pub struct Scheduler {
     app: AppHandle,
-    /// Tracks the last day we ran, so we can reset reminder state at midnight.
-    last_check_date: Option<NaiveDate>,
-    /// Tracks which (Prayer, phase) reminder has already been fired today so we don't loop.
-    /// phase is one of "before", "on_time", "after".
-    fired_reminders: HashSet<(Prayer, &'static str)>,
-    /// Tracks which prayers have already had their on-time adhan fired today.
-    fired_prayers: HashSet<Prayer>,
+    schedule: Option<PrayerSchedule>,
+    fired_reminders: HashSet<(NaiveDate, Prayer, &'static str)>,
     last_reminder_signatures: HashMap<Prayer, ReminderSignature>,
+    last_tooltip: Option<String>,
+    fired_qiyam: HashSet<(NaiveDate, &'static str)>,
+}
+
+struct PrayerSchedule {
+    today: NaiveDate,
+    days: Vec<PrayerTimes>,
+    qiyam: Vec<(NaiveDate, QiyamWindow)>,
+}
+
+impl PrayerSchedule {
+    fn new(config: &AppConfig, today: NaiveDate) -> Self {
+        let (lat, lng) = crate::calendar::coordinates(config);
+        let calc = crate::calendar::calculator(config);
+        let dates = [today.pred_opt(), Some(today), today.succ_opt()];
+        let days = dates
+            .into_iter()
+            .flatten()
+            .filter_map(|date| match calc.calculate(date, lat, lng, None) {
+                Ok(day) => Some(day),
+                Err(error) => {
+                    tracing::debug!("Prayer schedule unavailable for {date}: {error}");
+                    None
+                }
+            })
+            .collect();
+        let mut qiyam = Vec::new();
+        if config.reminder_for("qiyam").enabled {
+            for evening in today.pred_opt().into_iter().chain([today]) {
+                if let Ok(window) =
+                    calc.qiyam_on(evening, lat, lng, config.qiyam_start_offset_minutes)
+                {
+                    qiyam.push((evening, window));
+                }
+            }
+        }
+        Self { today, days, qiyam }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -76,10 +108,11 @@ impl Scheduler {
     pub fn new(app: AppHandle) -> Self {
         Self {
             app,
-            last_check_date: None,
+            schedule: None,
             fired_reminders: HashSet::new(),
-            fired_prayers: HashSet::new(),
             last_reminder_signatures: HashMap::new(),
+            last_tooltip: None,
+            fired_qiyam: HashSet::new(),
         }
     }
 
@@ -87,7 +120,7 @@ impl Scheduler {
         let scheduler_wakeup = self.app.state::<AppState>().scheduler_wakeup.clone();
 
         loop {
-            let sleep_secs = match self.check().await {
+            let sleep_secs = match self.check() {
                 Ok(secs) => secs,
                 Err(e) => {
                     tracing::error!("Scheduler error: {}", e);
@@ -95,77 +128,81 @@ impl Scheduler {
                 }
             };
 
-            if tokio::time::timeout(
-                Duration::from_secs(sleep_secs),
-                scheduler_wakeup.notified(),
-            )
-            .await
-            .is_ok()
+            if tokio::time::timeout(Duration::from_secs(sleep_secs), scheduler_wakeup.notified())
+                .await
+                .is_ok()
             {
-                tracing::info!("Scheduler woken after config update");
+                self.schedule = None;
+                tracing::debug!("Scheduler woken after config update");
             }
         }
     }
 
-    /// Runs one reminder pass. Returns adaptive sleep seconds until next poll.
-    async fn check(&mut self) -> Result<u64, String> {
+    /// Runs one reminder pass using cached civil-day schedules.
+    fn check(&mut self) -> Result<u64, String> {
         let state = self.app.state::<AppState>();
         let config = state.config.lock().map_err(|e| e.to_string())?.clone();
 
-        // Get location
-        let (lat, lng, _) = if let Some(loc) = config.current_location() {
-            (
-                loc.coordinates.latitude,
-                loc.coordinates.longitude,
-                Some(loc.name.clone()),
-            )
-        } else {
-            (21.4225, 39.8262, Some("Makkah".to_string()))
-        };
-
-        let calc = PrayerCalculator::new()
-            .with_method(config.effective_calculation_method())
-            .with_madhab(config.asr_madhab)
-            .with_high_latitude_rule(config.high_latitude_rule)
-            .with_adjustments(config.prayer_adjustments)
-            .with_timezone(config.effective_timezone());
-
-        let times = calc
-            .calculate_today(lat, lng, None)
-            .map_err(|e| e.to_string())?;
-        let now = Local::now();
-        let today = now.date_naive();
-
-        // --- Reset all state at the start of each new day ---
-        if self.last_check_date != Some(today) {
-            tracing::info!("New day detected ({}), resetting reminder state.", today);
-            self.fired_reminders.clear();
-            self.fired_prayers.clear();
-            self.last_check_date = Some(today);
+        let now = Utc::now();
+        let agenda_edge = crate::agenda::tick(&self.app, &config, now);
+        let today = crate::calendar::civil_today(&config, now);
+        let mut schedule = self.schedule.take();
+        if !schedule
+            .as_ref()
+            .is_some_and(|schedule| schedule.today == today)
+        {
+            let cutoff = today - chrono::Duration::days(2);
+            self.fired_reminders.retain(|(date, _, _)| *date >= cutoff);
+            self.fired_qiyam.retain(|(date, _)| *date >= cutoff);
+            schedule = Some(PrayerSchedule::new(&config, today));
         }
+        let schedule = schedule.expect("schedule was populated");
+        let sleep = self.check_schedule(&schedule, &config, now, agenda_edge);
+        self.schedule = Some(schedule);
+        Ok(sleep)
+    }
 
-        // Update Tray tooltip with next prayer
-        if let Some(tray) = self.app.tray_by_id("tray") {
-            if let Some(next) = times.next_prayer {
-                let tooltip = format_next_prayer_tooltip(next.name(), times.minutes_to_next);
-                if let Err(e) = tray.set_tooltip(Some(tooltip)) {
-                    tracing::warn!("Failed to update tray tooltip: {}", e);
+    fn check_schedule(
+        &mut self,
+        schedule: &PrayerSchedule,
+        config: &AppConfig,
+        now: DateTime<Utc>,
+        agenda_edge: Option<i64>,
+    ) -> u64 {
+        let next = schedule
+            .days
+            .iter()
+            .flat_map(|day| &day.prayers)
+            .filter(|prayer| prayer.time_utc >= now)
+            .min_by_key(|prayer| prayer.time_utc);
+        let next_seconds = next.map(|prayer| (prayer.time_utc - now).num_seconds());
+        let tooltip = match next {
+            Some(prayer) => format_next_prayer_tooltip(
+                prayer.prayer.name(),
+                next_seconds.map(|s| (s / 60) as i32),
+            ),
+            None => "Prayer times unavailable".into(),
+        };
+        if self.last_tooltip.as_deref() != Some(tooltip.as_str()) {
+            if let Some(tray) = self.app.tray_by_id("tray") {
+                match tray.set_tooltip(Some(&tooltip)) {
+                    Ok(()) => self.last_tooltip = Some(tooltip),
+                    Err(error) => tracing::warn!("Failed to update tray tooltip: {error}"),
                 }
-            } else if let Err(e) = tray.set_tooltip(Some("No more prayers today")) {
-                tracing::warn!("Failed to update tray tooltip: {}", e);
             }
         }
 
-        let mut nearest_event_secs = times.seconds_to_next;
+        let mut nearest_event_secs = next_seconds.into_iter().chain(agenda_edge).min();
 
         // Quiet hours in the *city* wall clock (DST/summer time aware).
         let quiet_hour = {
             use nano_pray_core::time_zone::{hour_in_zone, parse_timezone};
-            let tz = config
-                .effective_timezone()
+            let zone = config.effective_timezone();
+            let tz = zone
                 .as_deref()
+                .or_else(|| config.current_location().is_none().then_some("Asia/Riyadh"))
                 .and_then(parse_timezone);
-            hour_in_zone(chrono::Utc::now(), tz) as u8
+            hour_in_zone(now, tz) as u8
         };
         if config.advanced.quiet_hours_enabled
             && is_quiet_hour(
@@ -175,61 +212,115 @@ impl Scheduler {
             )
         {
             tracing::debug!("Quiet hours active; skipping reminder alerts");
-            return Ok(adaptive_scheduler_sleep_secs(nearest_event_secs));
+            return adaptive_scheduler_sleep_secs(nearest_event_secs);
         }
 
-        for prayer_info in &times.prayers {
-            if let Some(event_in) = seconds_to_reminder_edge(prayer_info, &config, now) {
-                nearest_event_secs = Some(match nearest_event_secs {
-                    Some(n) => n.min(event_in),
-                    None => event_in,
-                });
+        if config.advanced.muted {
+            return adaptive_scheduler_sleep_secs(nearest_event_secs);
+        }
+
+        for day in &schedule.days {
+            for prayer_info in &day.prayers {
+                let reminder = config.reminder_for(&prayer_info.prayer.name().to_lowercase());
+                if let Some(event_in) = seconds_to_reminder_edge(prayer_info, &reminder, now) {
+                    nearest_event_secs = nearest_event_secs.into_iter().chain([event_in]).min();
+                }
+                self.check_prayer(day.date, &reminder, prayer_info, now);
             }
-            self.check_prayer(&config, prayer_info, now).await?;
         }
 
-        Ok(adaptive_scheduler_sleep_secs(nearest_event_secs))
+        let qiyam = config.reminder_for("qiyam");
+        for (evening, window) in &schedule.qiyam {
+            let edge = self.check_qiyam(*evening, window.start_utc, &qiyam, now);
+            nearest_event_secs = nearest_event_secs.into_iter().chain(edge).min();
+        }
+
+        adaptive_scheduler_sleep_secs(nearest_event_secs)
     }
 
-    async fn check_prayer(
+    fn check_qiyam(
         &mut self,
-        config: &AppConfig,
+        evening: NaiveDate,
+        start: DateTime<Utc>,
+        reminder: &ReminderConfig,
+        now: DateTime<Utc>,
+    ) -> Option<i64> {
+        let mut next = None;
+        let phases = [
+            (
+                "before",
+                reminder.before_enabled && reminder.minutes_before > 0,
+                -i64::from(reminder.minutes_before),
+                reminder.play_sound_before,
+                "Qiyam starts soon",
+            ),
+            ("on_time", true, 0, reminder.play_adhan, "Qiyam time begins"),
+            (
+                "after",
+                reminder.after_enabled && reminder.minutes_after > 0,
+                i64::from(reminder.minutes_after),
+                reminder.play_sound_after,
+                "Qiyam reminder",
+            ),
+        ];
+        for (phase, enabled, offset, sound, message) in phases {
+            if !enabled || (!sound && !reminder.show_notification) {
+                continue;
+            }
+            let seconds = (start + chrono::Duration::minutes(offset) - now).num_seconds();
+            if seconds > 0 {
+                next = next.into_iter().chain([seconds]).min();
+            } else if due_now(seconds) && self.fired_qiyam.insert((evening, phase)) {
+                if reminder.show_notification {
+                    let _ = self.send_notification("Qiyam", message);
+                }
+                if sound {
+                    let file = if phase == "on_time" {
+                        &reminder.custom_sound
+                    } else {
+                        &reminder.custom_reminder_sound
+                    };
+                    let state = self.app.state::<AudioState>();
+                    if let Some(path) = file.as_ref().and_then(|p| p.canonicalize().ok()) {
+                        let _ = state.0.play_file(path, reminder.volume);
+                    } else {
+                        let _ = state.0.play_embedded(
+                            include_bytes!("../assets/classic_alarm.mp3"),
+                            reminder.volume,
+                        );
+                    }
+                }
+            }
+        }
+        next
+    }
+
+    fn check_prayer(
+        &mut self,
+        date: NaiveDate,
+        reminder_config: &ReminderConfig,
         info: &PrayerInfo,
-        _now: DateTime<Local>,
-    ) -> Result<(), String> {
-        let prayer_name = info.prayer.name().to_lowercase();
-        let reminder_config = config.reminder_for(&prayer_name);
-        let signature = ReminderSignature::from_config(&reminder_config);
+        now: DateTime<Utc>,
+    ) {
+        let signature = ReminderSignature::from_config(reminder_config);
 
         if self
             .last_reminder_signatures
             .get(&info.prayer)
             .is_some_and(|previous| previous != &signature)
         {
-            self.fired_reminders.remove(&(info.prayer, "before"));
-            self.fired_reminders.remove(&(info.prayer, "after"));
-            self.fired_prayers.remove(&info.prayer);
+            self.fired_reminders
+                .retain(|(_, prayer, _)| *prayer != info.prayer);
             tracing::info!("Reminder config updated for {}", info.prayer);
         }
         self.last_reminder_signatures.insert(info.prayer, signature);
 
         if !reminder_config.enabled {
-            return Ok(());
-        }
-
-        let muted = {
-            let state = self.app.state::<AppState>();
-            state.muted.lock().map(|m| *m).unwrap_or(false)
-        };
-        if muted {
-            return Ok(());
+            return;
         }
 
         // Absolute countdown from UTC (DST-safe); do not use wall-clock Local diffs.
-        let diff_secs = info
-            .time_utc
-            .signed_duration_since(chrono::Utc::now())
-            .num_seconds();
+        let diff_secs = info.time_utc.signed_duration_since(now).num_seconds();
         let diff = diff_secs / 60; // minutes for message text
 
         // 1. "Before" reminder — fires once per prayer per day
@@ -239,7 +330,7 @@ impl Scheduler {
             && diff_secs > 0
             && diff_secs <= before_window_secs
         {
-            let key = (info.prayer, "before");
+            let key = (date, info.prayer, "before");
             if !self.fired_reminders.contains(&key) {
                 let title = format!("{} Reminder", info.prayer);
                 let body = format!(
@@ -255,14 +346,11 @@ impl Scheduler {
                     title: title.clone(),
                     body: body.clone(),
                 };
-                if reminder_config.show_notification {
-                    let _ = self.send_notification(&title, &body);
-                }
-
-                self.emit_alert(payload).await;
-
                 if reminder_config.play_sound_before {
-                    let _ = self.trigger_beep(config, info, &reminder_config);
+                    let _ = self.trigger_beep(info, reminder_config);
+                }
+                if reminder_config.show_notification {
+                    self.emit_alert(payload);
                 }
 
                 self.fired_reminders.insert(key);
@@ -272,13 +360,9 @@ impl Scheduler {
 
         // 2. "On time" reminder — fires once per prayer per day.
         // Use a 90s window so adaptive polling (5s near edge) does not miss the moment.
-        if diff_secs <= 0 && diff_secs > -90 && !self.fired_prayers.contains(&info.prayer) {
+        if due_now(diff_secs) && self.fired_reminders.insert((date, info.prayer, "on_time")) {
             let title = format!("Time for {}", info.prayer);
             let body = format!("It is now time for {}", info.prayer);
-
-            if reminder_config.show_notification {
-                let _ = self.send_notification(&title, &body);
-            }
 
             let payload = PrayerAlertPayload {
                 prayer: info.prayer.name().to_string(),
@@ -286,26 +370,25 @@ impl Scheduler {
                 title: title.clone(),
                 body: body.clone(),
             };
-            self.emit_alert(payload).await;
-
             if reminder_config.play_adhan {
-                let _ = self.trigger_adhan(config, info, &reminder_config);
+                let _ = self.trigger_adhan(info, reminder_config);
+            }
+            if reminder_config.show_notification {
+                self.emit_alert(payload);
             }
 
-            self.fired_prayers.insert(info.prayer);
             // Also mark "before" as done so it doesn't fire if scheduler catches up
-            self.fired_reminders.insert((info.prayer, "before"));
+            self.fired_reminders.insert((date, info.prayer, "before"));
             tracing::info!("Fired 'on_time' reminder for {}", info.prayer);
         }
 
         // 3. "After" reminder — fires once per prayer per day
-        let after_window_secs = (reminder_config.minutes_after as i64).saturating_mul(60);
+        let after_delay_secs = i64::from(reminder_config.minutes_after) * 60;
         if reminder_config.after_enabled
             && reminder_config.minutes_after > 0
-            && diff_secs < 0
-            && diff_secs >= -after_window_secs
+            && due_now(diff_secs + after_delay_secs)
         {
-            let key = (info.prayer, "after");
+            let key = (date, info.prayer, "after");
             if !self.fired_reminders.contains(&key) {
                 let past_minutes = -diff;
                 let title = format!("{} Passed", info.prayer);
@@ -323,67 +406,20 @@ impl Scheduler {
                     body: body.clone(),
                 };
 
-                if reminder_config.show_notification {
-                    let _ = self.send_notification(&title, &body);
-                }
-
-                self.emit_alert(payload).await;
-
                 if reminder_config.play_sound_after {
-                    let _ = self.trigger_beep(config, info, &reminder_config);
+                    let _ = self.trigger_beep(info, reminder_config);
+                }
+                if reminder_config.show_notification {
+                    self.emit_alert(payload);
                 }
 
                 self.fired_reminders.insert(key);
                 tracing::info!("Fired 'after' reminder for {}", info.prayer);
             }
         }
-
-        Ok(())
     }
 
-    /// Shows the alert window, bringing it to the foreground.
-    fn show_alert_window(&self) -> Result<bool, String> {
-        let mut created = false;
-        if self.app.get_webview_window("alert").is_none() {
-            let builder =
-                WebviewWindowBuilder::new(&self.app, "alert", WebviewUrl::App("/alert".into()))
-                    .title("Prayer Alert")
-                    .inner_size(380.0, 180.0)
-                    .resizable(false)
-                    .decorations(false)
-                    .always_on_top(true)
-                    .focused(false)
-                    .skip_taskbar(true)
-                    .visible(false);
-
-            created = if let Some(icon) = self.app.default_window_icon() {
-                builder
-                    .icon(icon.clone())
-                    .and_then(|builder| builder.build())
-                    .is_ok()
-            } else {
-                builder.build().is_ok()
-            };
-
-            if !created {
-                return Err("Failed to create alert window".to_string());
-            }
-            if self.app.get_webview_window("alert").is_none() {
-                tracing::warn!(
-                    "Alert window was not created despite builder not returning an error"
-                );
-                return Err("Alert window not found after creation attempt".to_string());
-            }
-        }
-
-        if let Some(alert_win) = self.app.get_webview_window("alert") {
-            let _ = alert_win.unminimize();
-            let _ = alert_win.show();
-        }
-        Ok(created)
-    }
-
-    async fn emit_alert(&self, payload: PrayerAlertPayload) {
+    fn emit_alert(&self, payload: PrayerAlertPayload) {
         if let Ok(mut guard) = self.app.state::<AppState>().active_alert.lock() {
             *guard = Some(ActiveAlertPayload {
                 prayer: payload.prayer.clone(),
@@ -392,15 +428,8 @@ impl Scheduler {
                 body: payload.body.clone(),
             });
         }
-        let created = self.show_alert_window();
-        match &created {
-            Ok(true) => {
-                sleep(Duration::from_millis(250)).await;
-            }
-            Err(e) => {
-                tracing::error!("Failed to show alert window: {}", e);
-            }
-            _ => {}
+        if let Err(e) = self.send_notification(&payload.title, &payload.body) {
+            tracing::warn!("Failed to show system notification: {e}");
         }
         let _ = self.app.emit("prayer-alert", payload);
     }
@@ -416,12 +445,7 @@ impl Scheduler {
     }
 
     /// Plays the adhan sound (for on-time prayer alerts).
-    fn trigger_adhan(
-        &self,
-        _config: &AppConfig,
-        info: &PrayerInfo,
-        reminder: &ReminderConfig,
-    ) -> Result<(), String> {
+    fn trigger_adhan(&self, info: &PrayerInfo, reminder: &ReminderConfig) -> Result<(), String> {
         let audio_state = self.app.state::<AudioState>();
         let mut played_custom = false;
         if let Some(path) = &reminder.custom_sound {
@@ -441,23 +465,14 @@ impl Scheduler {
         }
         if !played_custom {
             tracing::info!("Playing Default Adhan for {}", info.prayer);
-            let bytes = if info.prayer == nano_pray_core::prelude::Prayer::Fajr {
-                include_bytes!("../assets/adhan_fajr.mp3").as_slice()
-            } else {
-                include_bytes!("../assets/adhan.mp3").as_slice()
-            };
+            let bytes = crate::audio::default_adhan_bytes(info.prayer == Prayer::Fajr);
             let _ = audio_state.0.play_embedded(bytes, reminder.volume);
         }
         Ok(())
     }
 
     /// Plays a beep/alarm sound (for before/after reminders).
-    fn trigger_beep(
-        &self,
-        _config: &AppConfig,
-        info: &PrayerInfo,
-        reminder: &ReminderConfig,
-    ) -> Result<(), String> {
+    fn trigger_beep(&self, info: &PrayerInfo, reminder: &ReminderConfig) -> Result<(), String> {
         let audio_state = self.app.state::<AudioState>();
         if let Some(path) = &reminder.custom_reminder_sound {
             if let Ok(path_buf) = std::path::PathBuf::from(path).canonicalize() {
@@ -480,39 +495,32 @@ impl Scheduler {
     }
 }
 
+fn due_now(seconds_until: i64) -> bool {
+    (-89..=0).contains(&seconds_until)
+}
+
 /// Seconds until the next before/on-time/after edge for this prayer (for adaptive sleep).
 fn seconds_to_reminder_edge(
     info: &PrayerInfo,
-    config: &AppConfig,
-    _now: DateTime<Local>,
+    reminder: &ReminderConfig,
+    now: DateTime<Utc>,
 ) -> Option<i64> {
-    let prayer_name = info.prayer.name().to_lowercase();
-    let reminder = config.reminder_for(&prayer_name);
     if !reminder.enabled {
         return None;
     }
-    let diff_secs = info
-        .time_utc
-        .signed_duration_since(chrono::Utc::now())
-        .num_seconds();
-    let mut candidates: Vec<i64> = Vec::new();
-    // On-time edge
-    candidates.push(diff_secs);
-    if reminder.before_enabled && reminder.minutes_before > 0 {
-        candidates.push(diff_secs - (reminder.minutes_before as i64) * 60);
-    }
-    if reminder.after_enabled && reminder.minutes_after > 0 {
-        candidates.push(diff_secs + (reminder.minutes_after as i64) * 60);
-    }
-    candidates
-        .into_iter()
-        .filter(|s| *s >= 0)
-        .min()
+    let diff_secs = info.time_utc.signed_duration_since(now).num_seconds();
+    [
+        Some(diff_secs),
+        (reminder.before_enabled && reminder.minutes_before > 0)
+            .then_some(diff_secs - i64::from(reminder.minutes_before) * 60),
+        (reminder.after_enabled && reminder.minutes_after > 0)
+            .then_some(diff_secs + i64::from(reminder.minutes_after) * 60),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|s| *s >= 0)
+    .min()
 }
-
-// silence unused param for API stability of seconds_to_reminder_edge
-#[allow(dead_code)]
-fn _now_placeholder(_now: DateTime<Local>) {}
 
 fn format_next_prayer_tooltip(next_prayer: &str, minutes_to_next: Option<i32>) -> String {
     let Some(minutes_to_next) = minutes_to_next else {
@@ -537,7 +545,48 @@ fn format_next_prayer_tooltip(next_prayer: &str, minutes_to_next: Option<i32>) -
 
 #[cfg(test)]
 mod tests {
-    use super::format_next_prayer_tooltip;
+    use super::{due_now, format_next_prayer_tooltip, PrayerSchedule};
+    use chrono::{DateTime, Utc};
+    use nano_pray_core::{config::AppConfig, prayer::Prayer};
+
+    #[test]
+    fn cached_previous_date_covers_isha_after_midnight() {
+        let mut config = AppConfig::default();
+        config.locations.clear();
+        let now = "2026-11-27T21:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let today = crate::calendar::civil_today(&config, now);
+        let yesterday = today.pred_opt().unwrap();
+        let (lat, lng) = crate::calendar::coordinates(&config);
+        let old_isha = crate::calendar::calculator(&config)
+            .calculate(yesterday, lat, lng, None)
+            .unwrap()
+            .get_time(Prayer::Isha)
+            .unwrap()
+            .time_utc;
+        config.prayer_adjustments.isha = (now - old_isha).num_minutes() as i32 + 5;
+        let cached = PrayerSchedule::new(&config, today);
+        let late_isha = cached
+            .days
+            .iter()
+            .find(|day| day.date == yesterday)
+            .unwrap()
+            .get_time(Prayer::Isha)
+            .unwrap();
+        assert_eq!(late_isha.time_utc, now + chrono::Duration::minutes(5));
+        assert!(due_now(
+            (late_isha.time_utc - (now + chrono::Duration::minutes(5))).num_seconds()
+        ));
+    }
+
+    #[test]
+    fn after_reminder_waits_for_its_delay() {
+        let delay = 15 * 60;
+        assert!(!due_now(-1 + delay));
+        assert!(!due_now(-899 + delay));
+        assert!(due_now(-900 + delay));
+        assert!(due_now(-930 + delay));
+        assert!(!due_now(-990 + delay));
+    }
 
     #[test]
     fn tooltip_formats_hours_and_minutes() {
@@ -546,7 +595,10 @@ mod tests {
             "1h 15m till Dhuhr"
         );
         assert_eq!(format_next_prayer_tooltip("Asr", Some(60)), "1h till Asr");
-        assert_eq!(format_next_prayer_tooltip("Maghrib", Some(9)), "9m till Maghrib");
+        assert_eq!(
+            format_next_prayer_tooltip("Maghrib", Some(9)),
+            "9m till Maghrib"
+        );
         assert_eq!(format_next_prayer_tooltip("Isha", Some(0)), "Now: Isha");
         assert_eq!(format_next_prayer_tooltip("Fajr", None), "Next: Fajr");
     }

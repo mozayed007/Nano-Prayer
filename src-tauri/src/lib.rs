@@ -6,9 +6,12 @@ use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 use tokio::sync::Notify;
 
+mod agenda;
 mod audio;
+mod calendar;
 mod commands;
 mod gpu_idle;
+mod native_location;
 mod scheduler;
 mod webview2_check;
 
@@ -39,8 +42,12 @@ pub fn run() {
             scheduler_wakeup: std::sync::Arc::new(Notify::new()),
         })
         .manage(AudioState(std::sync::Arc::new(audio::AudioPlayer::new())))
+        .manage(gpu_idle::MainWebviewIdle::default())
         .setup(|app| {
             tracing_subscriber::fmt::init();
+
+            let agenda = agenda::AgendaState::load(app.handle()).map_err(std::io::Error::other)?;
+            app.manage(agenda);
 
             let app_handle = app.handle();
             let state = app_handle.state::<AppState>();
@@ -106,6 +113,7 @@ pub fn run() {
                                         );
                                     }
                                 }
+                                state.scheduler_wakeup.notify_one();
                             } else {
                                 tracing::warn!("Failed to update muted state after tray toggle");
                             };
@@ -178,11 +186,24 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() != "main" {
-                    return;
-                }
+            if window.label() != "main" {
+                return;
+            }
 
+            let empty_size = match event {
+                tauri::WindowEvent::Resized(size) => Some(size.width == 0 || size.height == 0),
+                tauri::WindowEvent::Focused(_) => Some(false),
+                _ => None,
+            };
+            if let Some(empty_size) = empty_size {
+                if let Some(main) = window.app_handle().get_webview_window("main") {
+                    if let Err(err) = gpu_idle::sync_main_visibility(&main, empty_size) {
+                        tracing::warn!("Failed to check main window visibility: {err}");
+                    }
+                }
+            }
+
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app_handle = window.app_handle();
                 let state = app_handle.state::<AppState>();
 
@@ -211,10 +232,16 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            agenda::get_agenda,
+            agenda::get_agenda_for_day,
+            agenda::save_agenda_item,
+            agenda::delete_agenda_item,
+            calendar::get_calendar_month,
+            calendar::get_calendar_day,
+            calendar::get_today_extras,
             commands::get_prayer_times,
-            commands::get_monthly_prayer_times,
-            commands::get_qibla_direction,
             commands::search_cities,
+            native_location::detect_location,
             commands::get_config,
             commands::save_config,
             commands::get_hijri_date,

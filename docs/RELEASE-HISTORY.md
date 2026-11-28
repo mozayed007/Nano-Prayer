@@ -1,0 +1,49 @@
+# NanoPrayer patch notes
+
+The public release links below identify historical downloads.
+
+## v0.1.7 prerelease
+
+- Reworked Today, Calendar, and Agenda. Added Qiyam, moon phase, location detection, dual-calendar events, and configurable reading and Suhoor alarms.
+- Added searchable language selection, right-to-left layouts for Arabic, Persian, and Urdu, and customizable accent and gradient colors.
+- Moved desktop alerts to native Windows notifications, paused the hidden UI clock, and released the audio stream between reminders. [Release notes](PRERELEASE-0.1.7.md#draft-release-notes) · [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.7)
+
+## v0.1.6 prerelease
+
+- Added city time zones with daylight saving rules, location-specific Hijri adjustment, quiet hours, and start-minimized behavior.
+- Added adaptive reminder polling and Windows testing and profiling tools.
+- The August 14, 2026 asset refresh made Performance the default visual mode and hid the WebView2 compositor when the window closed to the tray. This was a rebuild of the same version. [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.6)
+
+## v0.1.5 prerelease
+
+- Paused selected UI work in the background and simplified WebView alert composition.
+- Added support for reduced motion and transparency preferences.
+- Published setup and portable binaries alongside source archives. [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.5) · [Tagged source changes](https://github.com/mozayed007/Nano-Prayer/compare/v0.1.4...v0.1.5)
+
+## v0.1.4 prerelease
+
+- Added separate alarm sounds and previews for reminders before and after a prayer, alongside the on-time adhan.
+- Made alert dismissal and completion consistent across windows and rechecked reminders after settings changes.
+- Added period-based prayer statistics and calculated completion against prayers due in each period. [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.4)
+
+## v0.1.3 prerelease
+
+- Improved alert dismissal and stopped adhan immediately when the user marked the prayer complete.
+- Kept alert pop-ups from requesting focus and restored sunrise reminders in older profiles.
+- Re-evaluated reminder rules after settings edits. [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.3)
+
+## v0.1.2 prerelease
+
+- Corrected repeated reminders and aligned adhan and alert dismissal.
+- Added persistent prayer completion logging and statistics. The alert window became lazy-loaded.
+- Repaired Windows autostart after moving the portable file and added automated Windows packaging. [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.2)
+
+## v0.1.1
+
+- Added a standalone prayer alert and tray minimize behavior to the desktop build.
+- Improved window scaling and alert event permissions. [Tagged source](https://github.com/mozayed007/Nano-Prayer/tree/v0.1.1) · [Historical changelog](../CHANGELOG.md#011---2026-02-23)
+
+## v0.1.0
+
+- First public Windows version with prayer times, timetable, statistics, settings, and Qibla.
+- Added configurable prayer reminders, adhan previews, and tray behavior. Fixed clipping on smaller windows. [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.0) · [Historical changelog](../CHANGELOG.md#010---2026-02-20)

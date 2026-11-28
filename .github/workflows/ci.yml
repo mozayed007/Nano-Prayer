@@ -17,6 +17,7 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm run build
+      - run: npx --no-install tsc --noEmit
 
   check-tauri:
     runs-on: ubuntu-latest
@@ -33,25 +34,24 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: '. -> target'
       - name: Install Linux deps
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
       - name: Check Tauri
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+        run: cargo check --workspace --locked
 
-  check-electron:
-    runs-on: ubuntu-latest
+  windows-tests:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: lts/*
           cache: 'npm'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
       - run: npm ci
       - run: npm run build
-      - name: Install Electron deps
-        run: cd electron-app && npm install
-      - name: Check Electron TypeScript
-        run: cd electron-app && npx tsc -p tsconfig.json --noEmit
+      - run: cargo test --workspace --locked

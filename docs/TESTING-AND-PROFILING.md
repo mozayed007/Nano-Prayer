@@ -1,201 +1,73 @@
-# E2E testing & performance profiling
+# Windows testing and performance profiling
 
-What is needed for rigorous, legitimate end-to-end tests and flame-graph style profiling of **both** NanoPrayer stacks (Tauri/Rust and Electron).
+NanoPrayer's release gate covers the Rust workspace, the packaged Tauri app, and game frame times. Record the source revision, build hashes, and date for each run.
 
-## 1. E2E / integration testing – what you need
+See the [design and performance review](DESIGN-AND-PERFORMANCE.md) for the local WebView comparison and current findings.
 
-| Need | Why | Suggested setup |
-|------|-----|-----------------|
-| **Windows 10/11 desktop** | Production target; tray, notifications, WebView2, autostart | Physical PC or full Windows VM with GUI |
-| **WebView2 Runtime** | Tauri shell | Evergreen WebView2 |
-| **Rust toolchain + MSVC** | `cargo test`, `tauri build` | `rustup` stable + Build Tools |
-| **Node LTS + npm** | Electron + Svelte frontend | Node 20+ |
-| **Audio device** | Adhan/reminder path (can be virtual) | Real speakers or VAC; mute OK if logs prove play |
-| **Network (optional)** | Hijri auto-align (Aladhan), updater | Or mock with offline fixtures |
-| **Display session** | GUI launch is not headless | Logged-in interactive session (not pure SSH) |
+## Build and package
 
-### Recommended layers (rigorous pyramid)
-
-1. **Unit (already in-repo)**  
-   - `cargo test --workspace` – prayer, Hijri, quiet hours, adaptive sleep, timezone/DST  
-   - `npm --prefix electron-app test` – pure logic + DST helpers  
-   - Run on every change: `npm run check:all`
-
-2. **Integration (CLI / IPC without full GUI)**  
-   - `cargo run -p nano-pray-cli -- times --lat … --lng …`  
-   - `cargo run -p nano-pray-cli -- hijri`  
-   - Electron: thin script that loads `dist/main.js` helpers after `tsc` (no BrowserWindow)  
-   - Assert JSON shapes, countdown signs, timezone wall clocks
-
-3. **E2E GUI (legitimate user path)**  
-   - **Tauri:** Playwright is weak for WebView2; prefer:  
-     - Manual checklist + scripted `cargo run` / packaged exe  
-     - Or **FlaUI** / **WinAppDriver** against the window title  
-   - **Electron:** **Playwright** / **Spectron-successor** with `_ELECTRON_RUN_AS_NODE` disabled; launch `electron .` with env pointing at built frontend  
-   - Cover: open app → set city → see times → toggle mute → save config → minimize to tray → wait for / simulate prayer edge → alert + audio log
-
-4. **Soak / resource**  
-   - 4–8 h idle minimized to tray  
-   - Sample CPU/RSS every 30s  
-   - Assert adaptive scheduler sleeps lengthen when far from next prayer
-
-### What I need from you (or the environment) to run full E2E here
-
-- Interactive Windows session with display (already mostly true)  
-- Permission to install: WebView2 (if missing), optional `cargo-instruments` / Windows Performance Toolkit  
-- Optional: dedicated audio sink  
-- Optional: network for live Aladhan align tests  
-- For CI: Windows runner + GUI-capable self-hosted agent if full GUI E2E is required
-
-This agent environment can run **unit + CLI + short process launch**, but **cannot** replace multi-hour soak or real user notification UX without a dedicated test machine.
-
----
-
-## 2. Performance profiling – flame graphs & friends
-
-### Tauri / Rust
-
-| Tool | Use |
-|------|-----|
-| **`cargo flamegraph`** (or `samply` / `cargo-instruments` on macOS) | CPU flamegraph of `nano-pray-reminder` while idle + near adhan |
-| **Windows Performance Recorder / Analyzer** | System-wide CPU, disk, GPU |
-| **Process Explorer** / Task Manager details | RSS, handles, GPU |
-| **`tracy` / `tracing` spans** | Instrument scheduler tick, prayer calc, tray update |
-
-Suggested workflow:
+Run from the repository root in PowerShell with Node.js, npm, Rust MSVC, and WebView2 available.
 
 ```powershell
-# Install once
-cargo install flamegraph
-# Run under profiler (release!)
-cargo build -p nano-pray-reminder --release
-# Then attach WPR or flamegraph while app is tray-minimized for 2+ minutes
-```
-
-Focus:
-
-- Scheduler wake rate (should be sparse when far from next prayer)  
-- Config disk I/O (Electron: cache hit; Tauri: lock only)  
-- UI interval when window hidden (frontend should not hammer IPC)
-
-### Electron
-
-| Tool | Use |
-|------|-----|
-| **Chrome DevTools** on main (`--inspect`) + renderer | CPU profiler, heap snapshots |
-| **`clinic flame` / `0x`** | Node main-process flamegraphs |
-| **Task Manager “Open process explorer”** | Per-process GPU/CPU for GPU process |
-
-```powershell
-cd electron-app
+npm ci
 npm run build
-# Main process inspect
-npx electron --inspect=9229 .
-# Open chrome://inspect → profile main while minimized
+cargo test --workspace --locked
+npm run tauri:build -- --ci --no-sign -- --locked
 ```
 
-### Metrics that define “good enough”
+The local smoke build produces `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/`. It omits updater signatures. See the [prerelease runbook](PRERELEASE-0.1.7.md) for versioning and release artifacts.
 
-| Metric | Idle (tray) target | Window open | Near prayer (±2 min) |
-|--------|--------------------|-------------|----------------------|
-| CPU (package) | mostly &lt; 1–2% average | mostly &lt; 3% after first paint | short spikes OK for audio |
-| GPU (WebView2 / DWM) | near 0% | near 0% on Performance visual mode | short spikes OK for alert show |
-| Scheduler wake | multi-minute when far | same | ~5s adaptive |
-| Main window timers | paused when hidden | 60s clock / IPC only | same |
-| Infinite CSS / rAF | none | none except Qibla while heading moves | none |
-| Memory growth | flat over 4h soak | flat | no unbounded growth |
+## Desktop end-to-end
 
-**Window-open GPU check (required before claiming FPS wins):**
+Use a disposable Windows account or VM for package tests. An executable launched from another folder still uses the current Windows account's settings, prayer log, and Agenda. For source-level smoke, isolate both `confy` profiles, the Tauri application config directory, and autostart. Record each substitution with the results. Give the isolated build its own Cargo target directory, or verify the embedded fixture paths in the executable before launch. Record a checksum of the live profile before and after the test.
 
-1. Settings > Appearance = Performance (default).
-2. Open the main window on the dashboard. Leave it in the foreground 30s.
-3. Task Manager > Processes: `NanoPrayReminder` + `WebView2` GPU engine. Desktop / a fullscreen game should not hitch on a low-end iGPU.
-4. Hide to tray (X with minimize-to-tray). GPU / `msedgewebview2` should drop. `document.documentElement.dataset.idle` must be `true`. A fullscreen game should recover without quitting NanoPrayer.
-5. Record numbers. Do not write a GPU-reduction percentage without this capture.
+| Check | Expected behavior |
+| --- | --- |
+| Fresh portable start | Today shows the active location, next prayer, all six times, a local Hijri date, an estimated moon phase, and a Qiyam window. Verify with the PC offline. |
+| Window sizes and themes | Check 1200 × 800, the window's minimum size, and increased text/display scale. Verify light, dark, system, reduced motion, keyboard focus, readable times, and a theme-colored bottom edge. Set an accent and gradient and restart to verify persistence. |
+| Language and direction | Search by a native name or English name, select using the keyboard, save, and restart. Verify Spanish or another left-to-right language and Arabic, Persian, or Urdu in right-to-left mode. Check date and time formatting, the mirrored navigation rail, month arrows, and mixed English/RTL location names. |
+| Location and persistence | Exercise Windows location with permission allowed and denied. Verify a denied lookup preserves the active city. Select a city manually, save, return to Today, and restart. Include a city whose local date differs from the PC and verify its timezone, summer-time change, and clock format. |
+| Calendar | Navigate quickly between months and return to Today. Verify Gregorian and Hijri labels, both leap and 29/30-day cases, observance and Agenda markers, and selection of the active city's date. The day panel shows all six prayer times or an unavailable message. |
+| Agenda | Add Gregorian and Hijri events and alarms. Edit, toggle, and remove entries. Exercise one-time, daily, weekly, and yearly schedules. Check the Suhoor and daily reading presets, WAV/MP3 preview and delivery, silent mode, and persistence after restart. Test a missing custom file and document the observed fallback behavior. |
+| Qiyam | Verify the last-third start and Fajr end, including across midnight and DST. Check the manual start offset. Confirm Qiyam reminders are off by default and verify timing after you enable them. |
+| Notifications and audio | Trigger before, on-time, and after reminders through the native scheduler. Test notification on/off, mute, quiet hours, built-in and custom sounds, audible output, and one delivery per occurrence. Trigger an Agenda alarm with the main window hidden and after restarting during its grace window. Check that no separate alert window appears. |
+| Window lifecycle | Verify title-bar minimize and restore, close to tray, tray Show and Quit, hidden startup, and exit with close to tray disabled. The clock should pause when hidden and refresh on restore. |
+| Installer and upgrade | Install as a normal user and upgrade a v0.1.6 fixture. Confirm locations, sound paths, settings, completion history, and uninstall. Test the installer and portable launch independently. |
+| Updates | Check About against stable and prerelease responses. Verify download links and the manual steps. Exercise a signed updater if the release advertises in-app installation. |
 
-Tray hide on Windows also calls WebView2 `SetIsVisible(false)` so the compositor stops. Quitting the process should no longer be required for games to get the GPU back.
+## Gaming test matrix
 
-`Not run` in this workspace until a low-end box or WPR trace is attached.
+Use a repeatable local game replay or benchmark on Windows. Capture each display mode and verify the presentation path in the trace. Windows fullscreen optimizations can change that path.
 
----
+| Game mode | NanoPrayer states to evaluate |
+| --- | --- |
+| Exclusive fullscreen | Exited, open behind the game, minimized, closed to tray, launched hidden, and delivering a due alarm |
+| Borderless fullscreen | Exited, open behind the game, visible on a second display when available, minimized, closed to tray, launched hidden, and delivering a due alarm |
+| Regular windowed | Exited, visible beside the game, overlapped or occluded, minimized, closed to tray, launched hidden, and delivering a due alarm |
 
-## 3. Summer time (DST) and alignment
+Keep the scene, FPS cap, VSync/VRR, resolution, power settings, and GPU driver fixed. Warm up first. Record at least three alternating pairs of 90–120 second captures per state, with a game-only control. For alarms, capture short labeled runs with the same deadline, sound, and notification settings. Let Windows apply its normal notification policy.
 
-Implemented in core:
+- Export game frame times and presentation mode with [PresentMon](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md). Report median and p95/p99 frame time, 1% lows, and dropped or long frames for each mode and state.
+- Attribute CPU wakeups and GPU timing with WPR/WPA or GPUView. Capture NanoPrayer, its WebView2 children, and the desktop compositor. Sample private bytes and handles during a four-hour idle run and repeated show/hide/alarm cycles. Keep unrelated WebView2 processes out of the totals. [Microsoft GPUView](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/using-gpuview)
+- Gate release on no reproducible regression outside the game-only variation, no sustained tray renders, no alarm-induced focus loss, and working reminders. Report each display mode without a capture as pending.
 
-- Location **IANA timezone** drives civil “today” and `HH:MM` display (`chrono-tz`)  
-- London winter vs summer wall clocks differ for the same UTC instant  
-- Hijri auto-align uses the **city civil date**, not raw system local  
-- Scheduler countdowns use **UTC instants** (`time_utc`), not wall-clock Local diffs  
+## Process-tree resource soak
 
-Electron mirrors this with `Intl` (`civilDateStrInZone`, `formatHmInZone`).
-
----
-
-## 4. Commands checklist (implemented scripts)
+Start the intended NanoPrayer build and identify its exact process ID. Keep the process running while sampling a specific window state.
 
 ```powershell
-# Unit
-npm run check:all
-
-# CLI accuracy samples
-cargo run -p nano-pray-cli -- times --lat 51.5074 --lng -0.1278 --name London
-cargo run -p nano-pray-cli -- hijri
-
-# Electron unit
-npm --prefix electron-app test
-
-# Frontend
-npm run build
-
-# Electron E2E (Playwright + real main/preload/IPC; serves build/ on :4173)
-npm run test:e2e:electron
-# or: pwsh -File scripts/run-e2e-electron.ps1
-
-# Resource soak (CSV under profiling-output/)
-npm run soak -- -DurationMin 15 -Target electron -Launch
-# Full soak example:
-# pwsh -File scripts/soak-resources.ps1 -DurationMin 240 -IntervalSec 30 -Target both -Launch
-
-# Profiling
-npm run profile:tauri -- -Seconds 90    # prefers samply → Firefox Profiler
-npm run profile:electron                # --inspect=9229 → chrome://inspect
+pwsh -NoProfile -File ./scripts/soak-resources.ps1 -RootProcessId <process-id> -DurationMin 240 -IntervalSec 30
 ```
 
-### E2E layout
+The sampler includes the selected process and current descendants, including its WebView2 children. Record the path, build hash, and window state beside the CSV. CPU percent is normalized to the host's logical processors. Private bytes track committed private memory, while the working-set sum can count shared pages in multiple processes. Pair the soak with a frame-time capture for GPU and presentation evidence. `scripts/profile-tauri.ps1` can stop apps by executable name, so use it only in an isolated test account.
 
-| Path | Role |
-|------|------|
-| `electron-app/e2e/electron-app.spec.ts` | Real Electron + IPC assertions |
-| `electron-app/playwright.config.ts` | Serves `../build`, single worker |
-| `scripts/run-e2e-electron.ps1` | Frontend + main build then Playwright |
+## Known regression fixtures
 
-### Profiling layout
+| Fixture | Expected release result |
+| --- | --- |
+| Los Angeles host and ISO day `2026-11-01` | Display November 1. Reading local fields from UTC midnight previously produced October 31. |
+| Oslo `2026-06-01` and Tromsø `2026-06-21` | Produce valid times or return a recoverable unavailable state. An earlier calculator build panicked on these dates. |
+| Boston `2026-09-28`, Egyptian or Kuwait method | Produce valid times or a recoverable error. An earlier build also failed on this mid-latitude case. |
+| Prayer city differs from the PC | City dates, wall times, adjustments, quiet hours, Fajr rollover, and DST agree across the desktop and scheduler. |
 
-| Path | Role |
-|------|------|
-| `scripts/profile-tauri.ps1` | Release build + samply or WPR notes |
-| `scripts/profile-electron.ps1` | Inspect session for Chrome flame chart |
-| `scripts/soak-resources.ps1` | CPU delta + RSS CSV soak |
-| `profiling-output/` | Generated artifacts (gitignored) |
-
-### Install once (profiling)
-
-```powershell
-cargo install samply
-# Required on Windows for samply ETW capture:
-# Install Windows Performance Toolkit (xperf) from ADK:
-# https://go.microsoft.com/fwlink/?linkid=2243390
-# (uncheck everything except "Windows Performance Toolkit")
-```
-
-If samply reports `Could not start xperf`, install WPT first, then re-run `npm run profile:tauri`.
-
-### Verified in this environment (2026-08-09)
-
-| Check | Result |
-|-------|--------|
-| Electron Playwright E2E | **6/6 passed** (IPC get_config, prayer times, hijri, version, 8s smoke) |
-| Soak 2 min Electron | CSV written; ws_avg ~76 MB, low CPU delta sum |
-| samply without WPT | Fails with clear xperf install message |
-| Release Tauri build | Succeeds via `profile-tauri.ps1` |
+See the [Rust desktop roadmap](RUST-DESKTOP-PLAN.md) for the timing and feature design.

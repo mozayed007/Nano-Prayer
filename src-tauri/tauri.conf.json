@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NanoPrayReminder",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "identifier": "com.nanopray.reminder",
   "build": {
-    "beforeDevCommand": "%USERPROFILE%\\\\.bun\\\\bin\\\\bun.exe run dev",
+    "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "%USERPROFILE%\\\\.bun\\\\bin\\\\bun.exe run build",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../build"
   },
   "app": {
@@ -24,6 +24,7 @@
         "center": true,
         "decorations": true,
         "transparent": false,
+        "backgroundColor": "#121c27",
         "backgroundThrottling": "suspend"
       }
     ],
