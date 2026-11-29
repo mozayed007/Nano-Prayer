@@ -5,6 +5,7 @@ use nano_pray_core::config::{AppConfig, ReminderConfig};
 use nano_pray_core::prayer::{Prayer, PrayerInfo, PrayerTimes, QiyamWindow};
 use nano_pray_core::reminder::{adaptive_scheduler_sleep_secs, is_quiet_hour};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::Emitter;
 use tauri::{AppHandle, Manager};
@@ -420,18 +421,22 @@ impl Scheduler {
     }
 
     fn emit_alert(&self, payload: PrayerAlertPayload) {
+        let active = Arc::new(ActiveAlertPayload {
+            prayer: payload.prayer.clone(),
+            alert_type: payload.alert_type.clone(),
+            title: payload.title.clone(),
+            body: payload.body.clone(),
+        });
         if let Ok(mut guard) = self.app.state::<AppState>().active_alert.lock() {
-            *guard = Some(ActiveAlertPayload {
-                prayer: payload.prayer.clone(),
-                alert_type: payload.alert_type.clone(),
-                title: payload.title.clone(),
-                body: payload.body.clone(),
-            });
+            *guard = Some(Arc::clone(&active));
         }
+        #[cfg(not(windows))]
         if let Err(e) = self.send_notification(&payload.title, &payload.body) {
             tracing::warn!("Failed to show system notification: {e}");
         }
         let _ = self.app.emit("prayer-alert", payload);
+        #[cfg(windows)]
+        crate::prayer_popup::show(&self.app, active);
     }
 
     fn send_notification(&self, title: &str, body: &str) -> Result<(), String> {

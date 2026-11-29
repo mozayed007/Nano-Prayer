@@ -3,12 +3,10 @@
   "identifier": "default",
   "description": "Default capabilities for the app",
   "windows": [
-    "main",
-    "alert"
+    "main"
   ],
   "webviews": [
-    "main",
-    "alert"
+    "main"
   ],
   "permissions": [
     "core:default",

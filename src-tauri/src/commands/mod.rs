@@ -19,7 +19,7 @@ pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub city_db: Mutex<CityDatabase>,
     pub prayer_log: Mutex<PrayerLog>,
-    pub active_alert: Mutex<Option<ActiveAlertPayload>>,
+    pub active_alert: Mutex<Option<Arc<ActiveAlertPayload>>>,
     pub muted: Mutex<bool>,
     pub scheduler_wakeup: Arc<Notify>,
 }
@@ -172,19 +172,32 @@ pub async fn play_reminder_sound(
 #[tauri::command]
 pub async fn dismiss_alert(
     app: tauri::AppHandle,
-    app_state: State<'_, AppState>,
-    state: State<'_, AudioState>,
 ) -> std::result::Result<(), String> {
-    if let Ok(mut guard) = app_state.active_alert.lock() {
-        *guard = None;
+    clear_active_alert(&app, None)
+}
+
+pub(crate) fn clear_active_alert(
+    app: &tauri::AppHandle,
+    expected: Option<&Arc<ActiveAlertPayload>>,
+) -> std::result::Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut active = state.active_alert.lock().map_err(|e| e.to_string())?;
+    if let Some(expected) = expected {
+        if !active.as_ref().is_some_and(|alert| Arc::ptr_eq(alert, expected)) {
+            return Ok(());
+        }
     }
-    state.inner().0.stop();
-    app.emit("prayer-alert-dismissed", ())
-        .map_err(|e| e.to_string())?;
-    if let Some(alert_win) = app.get_webview_window("alert") {
-        let _ = alert_win.hide();
+    let dismissed = active.take();
+    drop(active);
+    app.state::<AudioState>().0.stop();
+    let emission = app.emit("prayer-alert-dismissed", ());
+    #[cfg(windows)]
+    if let Some(alert) = dismissed {
+        crate::prayer_popup::close(app, alert);
     }
-    Ok(())
+    #[cfg(not(windows))]
+    drop(dismissed);
+    emission.map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -228,28 +241,27 @@ fn parse_prayer_name(prayer: &str) -> Option<Prayer> {
 #[tauri::command]
 pub fn mark_prayer_completed(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    audio_state: State<'_, AudioState>,
     prayer: String,
 ) -> std::result::Result<(), String> {
-    let parsed = parse_prayer_name(&prayer).ok_or_else(|| "Invalid prayer name".to_string())?;
+    complete_prayer(&app, &prayer, None)
+}
+
+pub(crate) fn complete_prayer(
+    app: &tauri::AppHandle,
+    prayer: &str,
+    expected: Option<&Arc<ActiveAlertPayload>>,
+) -> std::result::Result<(), String> {
+    let parsed = parse_prayer_name(prayer).ok_or_else(|| "Invalid prayer name".to_string())?;
     let today = chrono::Local::now().date_naive();
+    let state = app.state::<AppState>();
     let mut log = state.prayer_log.lock().map_err(|e| e.to_string())?;
     log.mark_completed(today, parsed);
     log.save().map_err(|e| e.to_string())?;
     drop(log);
-    if let Ok(mut guard) = state.active_alert.lock() {
-        *guard = None;
-    }
-    audio_state.inner().0.stop();
-    app.emit("statistics-updated", ())
-        .map_err(|e| e.to_string())?;
-    app.emit("prayer-alert-dismissed", ())
-        .map_err(|e| e.to_string())?;
-    if let Some(alert_win) = app.get_webview_window("alert") {
-        let _ = alert_win.hide();
-    }
-    Ok(())
+    let statistics = app.emit("statistics-updated", ());
+    let dismissed = clear_active_alert(app, expected);
+    statistics.map_err(|e| e.to_string())?;
+    dismissed
 }
 
 #[tauri::command]
@@ -260,7 +272,7 @@ pub fn get_active_alert(
         .active_alert
         .lock()
         .map_err(|e| e.to_string())
-        .map(|payload| payload.clone())
+        .map(|payload| payload.as_deref().cloned())
 }
 
 #[tauri::command]

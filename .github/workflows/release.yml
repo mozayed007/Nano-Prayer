@@ -28,20 +28,19 @@ jobs:
           workspaces: ". -> target"
           cache-on-failure: true
 
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: lts/*
-          cache: npm
-      - run: npm ci
+          bun-version: latest
+      - run: bun install --frozen-lockfile
       - name: Build Windows prerelease
-        run: npm run tauri:build -- --ci --no-sign -- --locked -j 1
+        run: bun run tauri:build --ci --no-sign -- --locked -j 1
 
       - name: Collect build artifacts
         id: artifacts
         shell: pwsh
         run: |
           $tag = $env:RELEASE_TAG
-          $version = node -p "require('./package.json').version"
+          $version = bun -p "require('./package.json').version"
           if ($tag -ne "v$version" -or $version -notmatch '^\d+\.\d+\.\d+$') {
             throw "Tag $tag does not match the package version $version"
           }

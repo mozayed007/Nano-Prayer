@@ -89,11 +89,11 @@
     document.documentElement.dataset.idle = idle ? "true" : "false";
   }
 
-  async function loadConfig(isMain: boolean) {
+  async function loadConfig() {
     try {
       const cfg = await invoke<AppConfig>("get_config");
       syncDesktopConfig(cfg);
-      if (isMain && cfg.advanced.auto_update_check) {
+      if (cfg.advanced.auto_update_check) {
         void checkForUpdates().catch((e) => console.warn("Update check failed:", e));
       }
     } catch (e) {
@@ -114,7 +114,6 @@
 
     const isDesktop = isTauriRuntime();
 
-    const isMain = !$page.url.pathname.startsWith("/alert");
     let unlistenVisibility: (() => void) | undefined;
     let isWindowVisible = true;
     let disposed = false;
@@ -125,8 +124,8 @@
     };
     document.addEventListener("visibilitychange", handleDocumentVisibility);
 
-    if (isDesktop) void loadConfig(isMain);
-    if (isDesktop && isMain) {
+    if (isDesktop) {
+      void loadConfig();
       void (async () => {
         const win = getCurrentWindow();
         const unlisten = await win.onVisibilityChanged((event) => {
@@ -141,7 +140,6 @@
         isWindowVisible = await win.isVisible();
         if (!disposed) handleDocumentVisibility();
       })().catch((e) => console.warn("Window visibility unavailable:", e));
-
     }
 
     return () => {
@@ -214,12 +212,6 @@
       </button>
     </div>
   </div>
-{:else if ($page.url.pathname as string).startsWith("/alert")}
-  <main
-    class="w-screen h-screen overflow-hidden overflow-y-hidden text-[var(--text-main)] {$theme}"
-  >
-    {@render children()}
-  </main>
 {:else}
   <div class="app-shell">
     <a class="skip-link" href="#app-content">Skip to content</a>

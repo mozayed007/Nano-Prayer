@@ -2,6 +2,12 @@
 
 The public release links below identify historical downloads.
 
+## v0.1.8 prerelease
+
+- Restored the standalone Windows prayer alert with **I Prayed** and **Dismiss**. It does not take keyboard focus, and a monitor-filling foreground window suppresses it.
+- The pop-up uses native Windows controls and closes after one minute. Fullscreen reminders use a Windows notification and retain their configured sound.
+- Switched frontend installs, Tauri build hooks, and CI to Bun. [Release notes](PRERELEASE-0.1.8.md#draft-release-notes) · [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.8)
+
 ## v0.1.7 prerelease
 
 - Reworked Today, Calendar, and Agenda. Added Qiyam, moon phase, location detection, dual-calendar events, and configurable reading and Suhoor alarms.

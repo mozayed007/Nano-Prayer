@@ -6,16 +6,16 @@ See the [design and performance review](DESIGN-AND-PERFORMANCE.md) for the local
 
 ## Build and package
 
-Run from the repository root in PowerShell with Node.js, npm, Rust MSVC, and WebView2 available.
+Run from the repository root in PowerShell with Bun, Rust MSVC, and WebView2 available.
 
 ```powershell
-npm ci
-npm run build
+bun install --frozen-lockfile
+bun run build
 cargo test --workspace --locked
-npm run tauri:build -- --ci --no-sign -- --locked
+bun run tauri:build --ci --no-sign -- --locked
 ```
 
-The local smoke build produces `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/`. It omits updater signatures. See the [prerelease runbook](PRERELEASE-0.1.7.md) for versioning and release artifacts.
+The local smoke build produces `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/`. It omits updater signatures. See the [v0.1.8 prerelease notes](PRERELEASE-0.1.8.md) and the [release history](RELEASE-HISTORY.md).
 
 ## Desktop end-to-end
 
@@ -30,7 +30,8 @@ Use a disposable Windows account or VM for package tests. An executable launched
 | Calendar | Navigate quickly between months and return to Today. Verify Gregorian and Hijri labels, both leap and 29/30-day cases, observance and Agenda markers, and selection of the active city's date. The day panel shows all six prayer times or an unavailable message. |
 | Agenda | Add Gregorian and Hijri events and alarms. Edit, toggle, and remove entries. Exercise one-time, daily, weekly, and yearly schedules. Check the Suhoor and daily reading presets, WAV/MP3 preview and delivery, silent mode, and persistence after restart. Test a missing custom file and document the observed fallback behavior. |
 | Qiyam | Verify the last-third start and Fajr end, including across midnight and DST. Check the manual start offset. Confirm Qiyam reminders are off by default and verify timing after you enable them. |
-| Notifications and audio | Trigger before, on-time, and after reminders through the native scheduler. Test notification on/off, mute, quiet hours, built-in and custom sounds, audible output, and one delivery per occurrence. Trigger an Agenda alarm with the main window hidden and after restarting during its grace window. Check that no separate alert window appears. |
+| Notifications and audio | Trigger before, on-time, and after reminders through the native scheduler. Test notification on/off, mute, quiet hours, built-in and custom sounds, audible output, and one delivery per occurrence. Trigger an Agenda alarm with the main window hidden and after restarting during its grace window. Agenda uses a Windows notification. |
+| Standalone prayer alert | Trigger a prayer alert with another application in front. Verify the native pop-up appears and the foreground application keeps input focus. Verify I Prayed, Dismiss, and automatic close after one minute. In exclusive fullscreen and monitor-filling borderless mode, verify Windows receives the notification and the pop-up stays closed. Check that the app still has a single WebView. |
 | Window lifecycle | Verify title-bar minimize and restore, close to tray, tray Show and Quit, hidden startup, and exit with close to tray disabled. The clock should pause when hidden and refresh on restore. |
 | Installer and upgrade | Install as a normal user and upgrade a v0.1.6 fixture. Confirm locations, sound paths, settings, completion history, and uninstall. Test the installer and portable launch independently. |
 | Updates | Check About against stable and prerelease responses. Verify download links and the manual steps. Exercise a signed updater if the release advertises in-app installation. |

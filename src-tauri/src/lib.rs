@@ -12,6 +12,8 @@ mod calendar;
 mod commands;
 mod gpu_idle;
 mod native_location;
+#[cfg(windows)]
+mod prayer_popup;
 mod scheduler;
 mod webview2_check;
 
@@ -23,7 +25,11 @@ use scheduler::Scheduler;
 pub fn run() {
     webview2_check::check_webview2_runtime();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.manage(prayer_popup::PopupState::default());
+
+    builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
