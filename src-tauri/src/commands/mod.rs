@@ -19,17 +19,9 @@ pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub city_db: Mutex<CityDatabase>,
     pub prayer_log: Mutex<PrayerLog>,
-    pub active_alert: Mutex<Option<Arc<ActiveAlertPayload>>>,
+    pub(crate) alerts: Mutex<crate::prayer_alert::AlertState>,
     pub muted: Mutex<bool>,
     pub scheduler_wakeup: Arc<Notify>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ActiveAlertPayload {
-    pub prayer: String,
-    pub alert_type: String,
-    pub title: String,
-    pub body: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -170,34 +162,18 @@ pub async fn play_reminder_sound(
 }
 
 #[tauri::command]
-pub async fn dismiss_alert(
-    app: tauri::AppHandle,
-) -> std::result::Result<(), String> {
-    clear_active_alert(&app, None)
-}
-
-pub(crate) fn clear_active_alert(
-    app: &tauri::AppHandle,
-    expected: Option<&Arc<ActiveAlertPayload>>,
-) -> std::result::Result<(), String> {
+pub async fn dismiss_alert(app: tauri::AppHandle) -> std::result::Result<(), String> {
     let state = app.state::<AppState>();
-    let mut active = state.active_alert.lock().map_err(|e| e.to_string())?;
-    if let Some(expected) = expected {
-        if !active.as_ref().is_some_and(|alert| Arc::ptr_eq(alert, expected)) {
-            return Ok(());
-        }
+    let active = state
+        .alerts
+        .lock()
+        .map_err(|e| e.to_string())?
+        .active(chrono::Utc::now())
+        .map(|alert| alert.id);
+    if let Some(id) = active {
+        crate::prayer_alert::respond(&app, id, crate::prayer_alert::AlertAction::Dismiss)?;
     }
-    let dismissed = active.take();
-    drop(active);
-    app.state::<AudioState>().0.stop();
-    let emission = app.emit("prayer-alert-dismissed", ());
-    #[cfg(windows)]
-    if let Some(alert) = dismissed {
-        crate::prayer_popup::close(app, alert);
-    }
-    #[cfg(not(windows))]
-    drop(dismissed);
-    emission.map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -243,36 +219,33 @@ pub fn mark_prayer_completed(
     app: tauri::AppHandle,
     prayer: String,
 ) -> std::result::Result<(), String> {
-    complete_prayer(&app, &prayer, None)
-}
-
-pub(crate) fn complete_prayer(
-    app: &tauri::AppHandle,
-    prayer: &str,
-    expected: Option<&Arc<ActiveAlertPayload>>,
-) -> std::result::Result<(), String> {
-    let parsed = parse_prayer_name(prayer).ok_or_else(|| "Invalid prayer name".to_string())?;
-    let today = chrono::Local::now().date_naive();
+    let parsed = parse_prayer_name(&prayer).ok_or_else(|| "Invalid prayer name".to_string())?;
     let state = app.state::<AppState>();
-    let mut log = state.prayer_log.lock().map_err(|e| e.to_string())?;
-    log.mark_completed(today, parsed);
-    log.save().map_err(|e| e.to_string())?;
-    drop(log);
-    let statistics = app.emit("statistics-updated", ());
-    let dismissed = clear_active_alert(app, expected);
-    statistics.map_err(|e| e.to_string())?;
-    dismissed
+    let active = state
+        .alerts
+        .lock()
+        .map_err(|e| e.to_string())?
+        .active(chrono::Utc::now())
+        .filter(|alert| alert.prayer == parsed)
+        .map(|alert| alert.id);
+    if let Some(id) = active {
+        return crate::prayer_alert::respond(&app, id, crate::prayer_alert::AlertAction::Prayed);
+    }
+    record_prayer_completion(&state, Local::now().date_naive(), parsed)?;
+    app.emit("statistics-updated", ()).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn get_active_alert(
-    state: State<'_, AppState>,
-) -> std::result::Result<Option<ActiveAlertPayload>, String> {
-    state
-        .active_alert
-        .lock()
-        .map_err(|e| e.to_string())
-        .map(|payload| payload.as_deref().cloned())
+pub(crate) fn record_prayer_completion(
+    state: &AppState,
+    date: NaiveDate,
+    prayer: Prayer,
+) -> std::result::Result<(), String> {
+    let mut log = state.prayer_log.lock().map_err(|e| e.to_string())?;
+    let mut updated = log.clone();
+    updated.mark_completed(date, prayer);
+    updated.save().map_err(|e| e.to_string())?;
+    *log = updated;
+    Ok(())
 }
 
 #[tauri::command]

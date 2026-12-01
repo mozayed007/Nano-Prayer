@@ -1,123 +1,93 @@
 <script lang="ts">
-  import { invoke, listen, type UnlistenFn } from "$lib/desktop/api";
+  import { getCurrentWindow, invoke, isTauriRuntime, listen } from "$lib/desktop/api";
   import { onMount } from "svelte";
 
   interface PrayerAlertPayload {
-    prayer: string;
-    alert_type: string;
+    id: number;
+    alert_type: "before" | "on_time" | "after" | "repeat";
     title: string;
     body: string;
+    can_remind: boolean;
+    expires_at: string | null;
   }
+
+  type AlertAction = "remind" | "dismiss" | "prayed";
 
   let alert = $state<PrayerAlertPayload | null>(null);
-  let visible = $state(false);
-  let dismissing = $state(false);
+  let pendingId = $state<number | null>(null);
+  let actionError = $state("");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let request = 0;
 
-  // Non-reactive state for cleanup functions and timers
-  let unlistenAlert: UnlistenFn | undefined;
-  let unlistenDismissed: UnlistenFn | undefined;
-  let autoDismissTimer: ReturnType<typeof setTimeout> | undefined;
-  let visibilityHandler: (() => void) | undefined;
-
-  function clearAutoDismissTimer() {
-    if (autoDismissTimer) {
-      clearTimeout(autoDismissTimer);
-      autoDismissTimer = undefined;
+  async function refresh() {
+    const expected = ++request;
+    if (document.hidden || !document.hasFocus()) {
+      alert = null;
+      clearTimeout(timer);
+      return;
     }
-  }
-
-  function handleVisibilityChange() {
-    if (document.hidden && visible && alert?.alert_type !== "on_time") {
-      // Window hidden - clear the auto-dismiss timer to pause it
-      clearAutoDismissTimer();
-    } else if (!document.hidden && visible && alert?.alert_type !== "on_time") {
-      // Window visible again - restart auto-dismiss timer
-      startAutoDismissTimer();
-    }
-  }
-
-  function startAutoDismissTimer() {
-    clearAutoDismissTimer();
-    autoDismissTimer = setTimeout(() => {
-      if (!document.hidden) {
-        visible = false;
+    try {
+      const active = await invoke<PrayerAlertPayload | null>("get_active_alert");
+      if (request !== expected) return;
+      if (alert?.id !== active?.id) actionError = "";
+      alert = active;
+      clearTimeout(timer);
+      if (active?.expires_at) {
+        const remaining = Date.parse(active.expires_at) - Date.now();
+        timer = setTimeout(() => {
+          if (alert?.id === active.id) alert = null;
+        }, Math.max(0, remaining));
       }
-    }, 60000);
+    } catch (error) {
+      console.error("Failed to read prayer alert:", error);
+    }
   }
 
   onMount(() => {
-    void listen<PrayerAlertPayload>("prayer-alert", (event) => {
-      alert = event.payload;
-      visible = true;
-
-      // Auto-dismiss after 60 seconds for non-prayer-time alerts
-      if (alert.alert_type !== "on_time") {
-        startAutoDismissTimer();
-      }
-    })
-      .then((fn) => {
-        unlistenAlert = fn;
-      })
-      .catch((e) => {
-        console.error("Failed to listen for prayer alerts:", e);
-      });
-
-    void listen("prayer-alert-dismissed", () => {
-      visible = false;
-      alert = null;
-      clearAutoDismissTimer();
-    })
-      .then((fn) => {
-        unlistenDismissed = fn;
-      })
-      .catch((e) => {
-        console.error("Failed to listen for dismiss events:", e);
-      });
-
-    // Add visibility change listener
-    visibilityHandler = handleVisibilityChange;
-    document.addEventListener("visibilitychange", visibilityHandler);
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const cleanup: Array<() => void> = [];
+    const update = () => { void refresh(); };
+    const listeners = [
+      listen("prayer-alert-changed", update),
+      getCurrentWindow().onVisibilityChanged(update),
+    ];
+    for (const listener of listeners) {
+      void listener.then((unlisten) => {
+        if (disposed) unlisten();
+        else {
+          cleanup.push(unlisten);
+          update();
+        }
+      }).catch((error) => console.error("Failed to listen for prayer alerts:", error));
+    }
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    document.addEventListener("visibilitychange", update);
 
     return () => {
-      if (unlistenAlert) unlistenAlert();
-      if (unlistenDismissed) unlistenDismissed();
-      clearAutoDismissTimer();
-      if (visibilityHandler) {
-        document.removeEventListener("visibilitychange", visibilityHandler);
-      }
+      disposed = true;
+      request++;
+      clearTimeout(timer);
+      cleanup.forEach((unlisten) => unlisten());
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+      document.removeEventListener("visibilitychange", update);
     };
   });
 
-  async function dismiss() {
-    if (dismissing) return;
-    dismissing = true;
-    clearAutoDismissTimer();
-
-    // Batch state updates - Svelte 5 automatically batches these
-    visible = false;
-    alert = null;
-
+  async function respond(action: AlertAction) {
+    if (!alert || pendingId === alert.id) return;
+    const id = alert.id;
+    pendingId = id;
+    actionError = "";
     try {
-      await invoke("dismiss_alert");
-    } catch (e) {
-      console.error("Failed to stop audio on dismiss:", e);
+      await invoke("respond_to_prayer_alert", { alertId: id, action });
+      await refresh();
+    } catch (error) {
+      if (alert?.id === id) actionError = String(error);
     } finally {
-      dismissing = false;
-    }
-  }
-
-  async function markPrayed() {
-    if (!alert) return;
-    if (dismissing) return;
-    dismissing = true;
-    clearAutoDismissTimer();
-
-    try {
-      await invoke("mark_prayer_completed", { prayer: alert.prayer });
-    } catch (e) {
-      console.error("Failed to mark prayer as completed:", e);
-    } finally {
-      dismissing = false;
+      if (pendingId === id) pendingId = null;
     }
   }
 
@@ -128,6 +98,7 @@
       case "on_time":
         return "M4 11h16v10H4Z M4 15h16 M8 11Q12 4 16 11 M2 21h20";
       case "after":
+      case "repeat":
         return "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M12 7v5l3 2";
       default:
         return "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9 M10.3 21a1.94 1.94 0 0 0 3.4 0";
@@ -135,7 +106,7 @@
   }
 </script>
 
-{#if visible && alert}
+{#if alert}
   <div
     class="fixed bottom-6 end-4 sm:bottom-8 sm:end-8 z-[9999] max-w-sm w-[calc(100%-2rem)]"
   >
@@ -162,7 +133,7 @@
             <path d={getIconPath(alert.alert_type)} />
           </svg>
         </div>
-        <div class="flex-1 pt-1 min-w-0">
+        <div class="flex-1 pt-1 pe-6 min-w-0" role="status">
           <h3 class="font-bold text-lg leading-tight mb-1 truncate">
             {alert.title}
           </h3>
@@ -172,31 +143,48 @@
         </div>
       </div>
       <button
+        type="button"
         class="absolute top-3 end-3 z-20 p-2 hover:bg-[var(--text-main)]/10 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-main)]"
-        onclick={dismiss}
+        onclick={() => respond("dismiss")}
+        disabled={pendingId === alert.id}
         aria-label="Dismiss alert"
       >
         ✕
       </button>
 
-      <div class="flex gap-3 relative z-10 w-full mt-2">
+      {#if actionError}
+        <p class="text-sm text-[var(--danger)]" role="alert">{actionError}</p>
+      {/if}
+      <div class="flex flex-wrap gap-2 relative z-10 w-full mt-2">
         <button
-          onclick={markPrayed}
-          disabled={dismissing}
-          class="flex-1 py-2.5 px-4 rounded-xl font-medium text-sm transition-all duration-300 bg-emerald-500/15 hover:bg-emerald-500/25 text-[var(--text-main)] border border-emerald-500/40 focus:outline-none active:scale-95"
+          type="button"
+          onclick={() => respond("prayed")}
+          disabled={pendingId === alert.id}
+          class="flex-1 py-2.5 px-2 whitespace-nowrap rounded-xl font-medium text-sm bg-emerald-500/15 hover:bg-emerald-500/25 text-[var(--text-main)] border border-emerald-500/40"
         >
           I Prayed
         </button>
         <button
-          onclick={dismiss}
-          disabled={dismissing}
-          class="flex-1 py-2.5 px-4 rounded-xl font-medium text-sm transition-all duration-300 border focus:outline-none active:scale-95 {alert
+          type="button"
+          onclick={() => respond("dismiss")}
+          disabled={pendingId === alert.id}
+          class="flex-1 py-2.5 px-2 whitespace-nowrap rounded-xl font-medium text-sm border {alert
             .alert_type === "on_time"
             ? "bg-red-500/15 hover:bg-red-500/25 text-[var(--text-main)] border-red-500/40"
             : "bg-[var(--text-main)]/10 hover:bg-[var(--text-main)]/20 text-[var(--text-main)] border-[var(--glass-border)]"}"
         >
           {alert.alert_type === "on_time" ? "Stop & Dismiss" : "Dismiss"}
         </button>
+        {#if alert.can_remind}
+          <button
+            type="button"
+            onclick={() => respond("remind")}
+            disabled={pendingId === alert.id}
+            class="flex-1 py-2.5 px-2 whitespace-nowrap rounded-xl font-medium text-sm border border-[var(--accent-border)] text-[var(--accent)] bg-[var(--accent-soft)] hover:bg-[var(--surface-raised)]"
+          >
+            Remind in 5 min
+          </button>
+        {/if}
       </div>
     </div>
   </div>

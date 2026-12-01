@@ -12,6 +12,7 @@ mod calendar;
 mod commands;
 mod gpu_idle;
 mod native_location;
+mod prayer_alert;
 #[cfg(windows)]
 mod prayer_popup;
 mod scheduler;
@@ -43,7 +44,7 @@ pub fn run() {
             config: Mutex::new(nano_pray_core::config::AppConfig::default()),
             city_db: Mutex::new(nano_pray_core::location::CityDatabase::new()),
             prayer_log: Mutex::new(PrayerLog::default()),
-            active_alert: Mutex::new(None),
+            alerts: Mutex::default(),
             muted: Mutex::new(false),
             scheduler_wakeup: std::sync::Arc::new(Notify::new()),
         })
@@ -196,6 +197,11 @@ pub fn run() {
                 return;
             }
 
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                prayer_popup::hide_for_main(window.app_handle());
+            }
+
             let empty_size = match event {
                 tauri::WindowEvent::Resized(size) => Some(size.width == 0 || size.height == 0),
                 tauri::WindowEvent::Focused(_) => Some(false),
@@ -257,7 +263,8 @@ pub fn run() {
             commands::play_reminder_sound,
             commands::stop_audio,
             commands::dismiss_alert,
-            commands::get_active_alert,
+            prayer_alert::get_active_alert,
+            prayer_alert::respond_to_prayer_alert,
             commands::mark_prayer_completed,
             commands::pause_audio,
             commands::resume_audio,

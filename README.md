@@ -12,7 +12,7 @@
 [![Built with Rust](https://img.shields.io/badge/Backend-Rust-orange.svg)](https://www.rust-lang.org)
 [![Status: Pre-release](https://img.shields.io/badge/Status-Pre--release-orange.svg)](https://github.com/mozayed007/Nano-Prayer/releases)
 
-NanoPrayer is a Windows app for local prayer times and reminders, built with Rust, Tauri, and Svelte. Get the installer or portable executable from [GitHub Releases](https://github.com/mozayed007/Nano-Prayer/releases). See the [v0.1.8 prerelease notes](docs/PRERELEASE-0.1.8.md) for the restored prayer pop-up and verification details.
+NanoPrayer is a Windows app for local prayer times and reminders, built with Rust, Tauri, and Svelte. Get the installer or portable executable from [GitHub Releases](https://github.com/mozayed007/Nano-Prayer/releases). See the [v0.1.19 prerelease notes](docs/PRERELEASE-0.1.19.md) for five-minute repeats and Windows popup verification.
 
 ---
 
@@ -161,7 +161,7 @@ bun run tauri:dev
 - 🚀 Release automation: [`.github/workflows/release.yml`](.github/workflows/release.yml)
 - Windows UI, package, and gaming checks: [Testing and profiling](docs/TESTING-AND-PROFILING.md)
 - Visual design and measured WebView results: [Design and performance review](docs/DESIGN-AND-PERFORMANCE.md)
-- Current prerelease: [v0.1.8 notes](docs/PRERELEASE-0.1.8.md)
+- Current prerelease: [v0.1.19 notes](docs/PRERELEASE-0.1.19.md)
 - Patch notes for previous releases: [Release history](docs/RELEASE-HISTORY.md)
 - Timing, calendar, and desktop follow-up: [Rust desktop plan](docs/RUST-DESKTOP-PLAN.md)
 

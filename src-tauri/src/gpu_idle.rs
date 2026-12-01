@@ -11,6 +11,12 @@ use tauri::{Emitter, Manager, WebviewWindow};
 #[derive(Default)]
 pub struct MainWebviewIdle(AtomicBool);
 
+impl MainWebviewIdle {
+    pub(crate) fn is_idle(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct VisibilityPayload {
     visible: bool,

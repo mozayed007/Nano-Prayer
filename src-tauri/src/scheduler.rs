@@ -1,23 +1,14 @@
 use crate::audio::AudioState;
-use crate::commands::{ActiveAlertPayload, AppState};
+use crate::commands::AppState;
+use crate::prayer_alert::{self, AlertKind, Occurrence};
 use chrono::{DateTime, NaiveDate, Utc};
 use nano_pray_core::config::{AppConfig, ReminderConfig};
 use nano_pray_core::prayer::{Prayer, PrayerInfo, PrayerTimes, QiyamWindow};
 use nano_pray_core::reminder::{adaptive_scheduler_sleep_secs, is_quiet_hour};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::Duration;
-use tauri::Emitter;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
-
-#[derive(Clone, serde::Serialize)]
-pub struct PrayerAlertPayload {
-    pub prayer: String,
-    pub alert_type: String, // "before", "on_time", "after"
-    pub title: String,
-    pub body: String,
-}
 
 pub struct Scheduler {
     app: AppHandle,
@@ -134,7 +125,7 @@ impl Scheduler {
                 .is_ok()
             {
                 self.schedule = None;
-                tracing::debug!("Scheduler woken after config update");
+                tracing::debug!("Scheduler woken by a reminder action or settings change");
             }
         }
     }
@@ -205,37 +196,63 @@ impl Scheduler {
                 .and_then(parse_timezone);
             hour_in_zone(now, tz) as u8
         };
-        if config.advanced.quiet_hours_enabled
+        let quiet = config.advanced.quiet_hours_enabled
             && is_quiet_hour(
                 quiet_hour,
                 config.advanced.quiet_hours_start,
                 config.advanced.quiet_hours_end,
-            )
-        {
+            );
+        if quiet {
             tracing::debug!("Quiet hours active; skipping reminder alerts");
-            return adaptive_scheduler_sleep_secs(nearest_event_secs);
         }
 
-        if config.advanced.muted {
-            return adaptive_scheduler_sleep_secs(nearest_event_secs);
-        }
-
-        for day in &schedule.days {
-            for prayer_info in &day.prayers {
-                let reminder = config.reminder_for(&prayer_info.prayer.name().to_lowercase());
-                if let Some(event_in) = seconds_to_reminder_edge(prayer_info, &reminder, now) {
-                    nearest_event_secs = nearest_event_secs.into_iter().chain([event_in]).min();
+        let muted = quiet || config.advanced.muted;
+        if !muted {
+            for day in &schedule.days {
+                for prayer_info in &day.prayers {
+                    let reminder = config.reminder_for(&prayer_info.prayer.name().to_lowercase());
+                    if let Some(event_in) = seconds_to_reminder_edge(prayer_info, &reminder, now) {
+                        nearest_event_secs = nearest_event_secs.into_iter().chain([event_in]).min();
+                    }
+                    self.check_prayer(day.date, &reminder, prayer_info, now);
                 }
-                self.check_prayer(day.date, &reminder, prayer_info, now);
+            }
+
+            let qiyam = config.reminder_for("qiyam");
+            for (evening, window) in &schedule.qiyam {
+                let edge = self.check_qiyam(*evening, window.start_utc, &qiyam, now);
+                nearest_event_secs = nearest_event_secs.into_iter().chain(edge).min();
             }
         }
 
-        let qiyam = config.reminder_for("qiyam");
-        for (evening, window) in &schedule.qiyam {
-            let edge = self.check_qiyam(*evening, window.start_utc, &qiyam, now);
-            nearest_event_secs = nearest_event_secs.into_iter().chain(edge).min();
+        let state = self.app.state::<AppState>();
+        let (due_repeat, next_repeat) = state
+            .alerts
+            .lock()
+            .map(|mut alerts| {
+                let cutoff = schedule.today - chrono::Duration::days(2);
+                let due = alerts.take_due_repeat(now, cutoff, muted);
+                (due, alerts.next_repeat())
+            })
+            .unwrap_or_default();
+        if let Some(occurrence) = due_repeat {
+            let prayer = occurrence.prayer;
+            let reminder = config.reminder_for(&prayer.name().to_lowercase());
+            if reminder.enabled && reminder.show_notification {
+                self.dispatch_alert(
+                    occurrence,
+                    AlertKind::Repeat,
+                    &reminder,
+                    format!("{prayer} Reminder"),
+                    format!("You asked to be reminded about {prayer}."),
+                );
+            }
         }
 
+        let nearest_event_secs = nearest_event_secs
+            .into_iter()
+            .chain(next_repeat.map(|deadline| (deadline - now).num_seconds()))
+            .min();
         adaptive_scheduler_sleep_secs(nearest_event_secs)
     }
 
@@ -321,6 +338,10 @@ impl Scheduler {
         }
 
         // Absolute countdown from UTC (DST-safe); do not use wall-clock Local diffs.
+        let occurrence = Occurrence {
+            date,
+            prayer: info.prayer,
+        };
         let diff_secs = info.time_utc.signed_duration_since(now).num_seconds();
         let diff = diff_secs / 60; // minutes for message text
 
@@ -341,21 +362,9 @@ impl Scheduler {
                     info.time.format("%H:%M")
                 );
 
-                let payload = PrayerAlertPayload {
-                    prayer: info.prayer.name().to_string(),
-                    alert_type: "before".to_string(),
-                    title: title.clone(),
-                    body: body.clone(),
-                };
-                if reminder_config.play_sound_before {
-                    let _ = self.trigger_beep(info, reminder_config);
-                }
-                if reminder_config.show_notification {
-                    self.emit_alert(payload);
-                }
+                self.dispatch_alert(occurrence, AlertKind::Before, reminder_config, title, body);
 
                 self.fired_reminders.insert(key);
-                tracing::info!("Fired 'before' reminder for {}", info.prayer);
             }
         }
 
@@ -365,22 +374,10 @@ impl Scheduler {
             let title = format!("Time for {}", info.prayer);
             let body = format!("It is now time for {}", info.prayer);
 
-            let payload = PrayerAlertPayload {
-                prayer: info.prayer.name().to_string(),
-                alert_type: "on_time".to_string(),
-                title: title.clone(),
-                body: body.clone(),
-            };
-            if reminder_config.play_adhan {
-                let _ = self.trigger_adhan(info, reminder_config);
-            }
-            if reminder_config.show_notification {
-                self.emit_alert(payload);
-            }
+            self.dispatch_alert(occurrence, AlertKind::OnTime, reminder_config, title, body);
 
             // Also mark "before" as done so it doesn't fire if scheduler catches up
             self.fired_reminders.insert((date, info.prayer, "before"));
-            tracing::info!("Fired 'on_time' reminder for {}", info.prayer);
         }
 
         // 3. "After" reminder — fires once per prayer per day
@@ -400,43 +397,51 @@ impl Scheduler {
                     info.time.format("%H:%M")
                 );
 
-                let payload = PrayerAlertPayload {
-                    prayer: info.prayer.name().to_string(),
-                    alert_type: "after".to_string(),
-                    title: title.clone(),
-                    body: body.clone(),
-                };
-
-                if reminder_config.play_sound_after {
-                    let _ = self.trigger_beep(info, reminder_config);
-                }
-                if reminder_config.show_notification {
-                    self.emit_alert(payload);
-                }
+                self.dispatch_alert(occurrence, AlertKind::After, reminder_config, title, body);
 
                 self.fired_reminders.insert(key);
-                tracing::info!("Fired 'after' reminder for {}", info.prayer);
             }
         }
     }
 
-    fn emit_alert(&self, payload: PrayerAlertPayload) {
-        let active = Arc::new(ActiveAlertPayload {
-            prayer: payload.prayer.clone(),
-            alert_type: payload.alert_type.clone(),
-            title: payload.title.clone(),
-            body: payload.body.clone(),
-        });
-        if let Ok(mut guard) = self.app.state::<AppState>().active_alert.lock() {
-            *guard = Some(Arc::clone(&active));
+    fn dispatch_alert(
+        &self,
+        occurrence: Occurrence,
+        kind: AlertKind,
+        reminder: &ReminderConfig,
+        title: String,
+        body: String,
+    ) {
+        let state = self.app.state::<AppState>();
+        let Ok(mut alerts) = state.alerts.lock() else {
+            tracing::error!("Prayer alert state unavailable");
+            return;
+        };
+        // A settings edit can clear fired phases while the original on-time window is still due.
+        if matches!(kind, AlertKind::OnTime | AlertKind::After) && alerts.overrides_after(occurrence) {
+            return;
         }
-        #[cfg(not(windows))]
-        if let Err(e) = self.send_notification(&payload.title, &payload.body) {
-            tracing::warn!("Failed to show system notification: {e}");
+        let sound = match kind {
+            AlertKind::OnTime if reminder.play_adhan => {
+                self.trigger_adhan(occurrence.prayer, reminder)
+            }
+            AlertKind::Before if reminder.play_sound_before => {
+                self.trigger_beep(occurrence.prayer, reminder)
+            }
+            AlertKind::After | AlertKind::Repeat if reminder.play_sound_after => {
+                self.trigger_beep(occurrence.prayer, reminder)
+            }
+            _ => Ok(()),
+        };
+        if let Err(error) = sound {
+            tracing::warn!("Could not play prayer alert audio: {error}");
         }
-        let _ = self.app.emit("prayer-alert", payload);
-        #[cfg(windows)]
-        crate::prayer_popup::show(&self.app, active);
+        if reminder.show_notification {
+            let alert = alerts.open(occurrence, kind, title, body, Utc::now());
+            drop(alerts);
+            prayer_alert::present(&self.app, alert);
+            tracing::info!(phase = ?kind, prayer = %occurrence.prayer, "Delivered prayer alert");
+        }
     }
 
     fn send_notification(&self, title: &str, body: &str) -> Result<(), String> {
@@ -450,7 +455,7 @@ impl Scheduler {
     }
 
     /// Plays the adhan sound (for on-time prayer alerts).
-    fn trigger_adhan(&self, info: &PrayerInfo, reminder: &ReminderConfig) -> Result<(), String> {
+    fn trigger_adhan(&self, prayer: Prayer, reminder: &ReminderConfig) -> Result<(), String> {
         let audio_state = self.app.state::<AudioState>();
         let mut played_custom = false;
         if let Some(path) = &reminder.custom_sound {
@@ -463,36 +468,36 @@ impl Scheduler {
                     tracing::warn!(
                         "Custom adhan sound '{:?}' not found for {}, falling back to default",
                         path,
-                        info.prayer
+                        prayer
                     );
                 }
             }
         }
         if !played_custom {
-            tracing::info!("Playing Default Adhan for {}", info.prayer);
-            let bytes = crate::audio::default_adhan_bytes(info.prayer == Prayer::Fajr);
+            tracing::info!("Playing Default Adhan for {}", prayer);
+            let bytes = crate::audio::default_adhan_bytes(prayer == Prayer::Fajr);
             let _ = audio_state.0.play_embedded(bytes, reminder.volume);
         }
         Ok(())
     }
 
     /// Plays a beep/alarm sound (for before/after reminders).
-    fn trigger_beep(&self, info: &PrayerInfo, reminder: &ReminderConfig) -> Result<(), String> {
+    fn trigger_beep(&self, prayer: Prayer, reminder: &ReminderConfig) -> Result<(), String> {
         let audio_state = self.app.state::<AudioState>();
         if let Some(path) = &reminder.custom_reminder_sound {
             if let Ok(path_buf) = std::path::PathBuf::from(path).canonicalize() {
-                tracing::info!("Playing custom reminder sound for {}", info.prayer);
+                tracing::info!("Playing custom reminder sound for {}", prayer);
                 let _ = audio_state.0.play_file(path_buf, reminder.volume);
             } else {
                 tracing::warn!(
                     "Custom reminder sound not found for {}, falling back to classic alarm",
-                    info.prayer
+                    prayer
                 );
                 let bytes = include_bytes!("../assets/classic_alarm.mp3").as_slice();
                 let _ = audio_state.0.play_embedded(bytes, reminder.volume);
             }
         } else {
-            tracing::info!("Playing classic alarm reminder for {}", info.prayer);
+            tracing::info!("Playing classic alarm reminder for {}", prayer);
             let bytes = include_bytes!("../assets/classic_alarm.mp3").as_slice();
             let _ = audio_state.0.play_embedded(bytes, reminder.volume);
         }

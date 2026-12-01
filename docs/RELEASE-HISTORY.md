@@ -2,6 +2,12 @@
 
 The public release links below identify historical downloads.
 
+## v0.1.19 prerelease
+
+- Added **Remind in 5 min** to the on-time prayer alert and its repeats. It replaces After Prayer for the current occurrence and allows six repeats.
+- Updated the native Windows popup to match the in-app alert and stay on top without taking input focus. The main window restores the current alert when reopened from the tray.
+- Gave **Detect my location** visible button styling and keyboard focus. [Release notes](PRERELEASE-0.1.19.md#draft-release-notes) · [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.19)
+
 ## v0.1.8 prerelease
 
 - Restored the standalone Windows prayer alert with **I Prayed** and **Dismiss**. It does not take keyboard focus, and a monitor-filling foreground window suppresses it.

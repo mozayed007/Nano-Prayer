@@ -551,7 +551,7 @@
             <div in:fade={{ duration: 200 }}>
               <h2 class="text-xl font-bold mb-4">{$t("location")}</h2>
               <div class="mb-6 flex flex-wrap items-center gap-3">
-                <button type="button" class="quiet-button" onclick={detectLocation} disabled={locating}>
+                <button type="button" class="action-btn min-h-10 text-sm" onclick={detectLocation} disabled={locating}>
                   {locating ? $t("detectingLocation") : $t("detectLocation")}
                 </button>
                 <p role="status" class="text-sm {detectionFailed ? 'text-red-400' : 'text-[var(--text-muted)]'}" dir="auto">{detectionMessage}</p>
