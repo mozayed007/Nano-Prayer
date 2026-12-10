@@ -7,9 +7,14 @@
   import { normalizeLanguage, type Language } from "$lib/locales";
   import AppearancePalette from "$lib/components/AppearancePalette.svelte";
   import LanguagePicker from "$lib/components/LanguagePicker.svelte";
-  import type { AppConfig, SavedLocation, VisualMode } from "$lib/types";
+  import type { AppConfig, ReminderConfig, SavedLocation, VisualMode } from "$lib/types";
 
   let config = $state<AppConfig | null>(null);
+  let baseline: AppConfig | null = null;
+  let saving = $state(false);
+  let saveFailed = $state(false);
+  let retryAutostart = false;
+  let saveStatusTimer: ReturnType<typeof setTimeout>;
   let selectedLanguage = $state<Language>("en");
   let activeTab = $state("location");
   let loading = $state(true);
@@ -47,112 +52,80 @@
     "SeventhOfTheNight",
     "TwilightAngle",
   ];
-  const prayerOrder = ["fajr", "sunrise", "dhuhr", "asr", "maghrib", "isha"];
+  const prayerOrder = ["fajr", "sunrise", "dhuhr", "asr", "maghrib", "isha", "qiyam"];
 
-  function createDefaultReminder() {
-    return {
-      enabled: true,
-      before_enabled: true,
-      minutes_before: 15,
-      play_sound_before: false,
-      play_adhan: true,
-      after_enabled: true,
-      minutes_after: 0,
-      play_sound_after: false,
-      custom_sound: null,
-      custom_reminder_sound: null,
-      volume: 0.7,
-      show_notification: true,
+  function editConfig(saved: AppConfig) {
+    config = saved;
+    selectedLanguage = normalizeLanguage(saved.appearance.language);
+    config.appearance.accent_color = themeColor(saved.appearance.accent_color, defaultAccent);
+    const gradient = saved.appearance.panel_gradient;
+    config.appearance.panel_gradient = {
+      enabled: gradient?.enabled === true,
+      start_color: themeColor(gradient?.start_color, defaultGradient.start_color),
+      end_color: themeColor(gradient?.end_color, defaultGradient.end_color),
     };
+    baseline = $state.snapshot(config);
+    syncDesktopConfig(saved);
   }
 
   async function loadConfig() {
-    // Check if running in desktop environment
-    if (
-      typeof window !== "undefined" &&
-      !("__TAURI_INTERNALS__" in window)
-    ) {
-      console.error("Desktop API not available.");
-      loading = false;
-      return;
-    }
     try {
-      config = await invoke<AppConfig>("get_config");
-      if (config) {
-        selectedLanguage = normalizeLanguage(config.appearance.language);
-        config.appearance.accent_color = themeColor(config.appearance.accent_color, defaultAccent);
-        const gradient = config.appearance.panel_gradient;
-        config.appearance.panel_gradient = {
-          enabled: gradient?.enabled === true,
-          start_color: themeColor(gradient?.start_color, defaultGradient.start_color),
-          end_color: themeColor(gradient?.end_color, defaultGradient.end_color),
-        };
-        for (const prayer of prayerOrder) {
-          if (!(prayer in config.reminders)) {
-            config.reminders[prayer] = createDefaultReminder();
-          }
-        }
-        if (!config.appearance.visual_mode) {
-          config.appearance.visual_mode = "performance";
-        }
-        if (!("qiyam" in config.reminders)) {
-          config.reminders.qiyam = {
-            ...createDefaultReminder(),
-            enabled: false,
-            before_enabled: false,
-            after_enabled: false,
-            play_adhan: false,
-          };
-        }
-        for (const settings of Object.values(config.reminders)) {
-          if (settings.before_enabled === undefined) {
-            settings.before_enabled = true;
-          }
-          if (settings.after_enabled === undefined) {
-            settings.after_enabled = true;
-          }
-          if (settings.minutes_before < 0) {
-            settings.minutes_before = 0;
-          }
-          if (settings.minutes_after < 0) {
-            settings.minutes_after = 0;
-          }
-          // Ensure new field
-          if (settings.custom_reminder_sound === undefined) {
-            settings.custom_reminder_sound = null;
-          }
-        }
-      }
-    } catch (e) {
-      console.error(e);
+      editConfig(await invoke<AppConfig>("get_config"));
+    } catch (error) {
+      saveStatus = "Could not load settings: " + error;
+      saveFailed = true;
     } finally {
       loading = false;
     }
   }
 
+  function togglePhase(settings: ReminderConfig, phase: "before" | "after", enabled: boolean) {
+    const minutes = phase === "before" ? "minutes_before" : "minutes_after";
+    settings[phase === "before" ? "before_enabled" : "after_enabled"] = enabled;
+    if (!Number.isInteger(settings[minutes]) || settings[minutes] <= 0) {
+      settings[minutes] = phase === "before" ? 15 : 5;
+    }
+  }
+
   async function saveConfig() {
-    if (!config) return;
+    if (!config || !baseline || saving) return;
+    clearTimeout(saveStatusTimer);
+    saving = true;
+    saveFailed = false;
     try {
-      config.appearance.language = selectedLanguage;
-      await invoke("save_config", { config });
-
-      // Handle autostart
-      if (config.advanced.auto_start) {
-        await setAutostart(true).catch((e) =>
-          console.error("Failed to enable autostart:", e),
-        );
-      } else {
-        await setAutostart(false).catch((e) =>
-          console.error("Failed to disable autostart:", e),
-        );
+      for (const [prayer, reminder] of Object.entries(config.reminders)) {
+        for (const phase of ["before", "after"] as const) {
+          const minutes = reminder[`minutes_${phase}`];
+          if (!Number.isInteger(minutes) || (reminder[`${phase}_enabled`] && minutes <= 0)) {
+            throw new Error(`Enter a positive whole number of minutes for the ${prayer} ${phase} reminder.`);
+          }
+          if (minutes > 60 && minutes !== baseline.reminders[prayer]?.[`minutes_${phase}`]) {
+            throw new Error(`Choose up to 60 minutes for the ${prayer} ${phase} reminder.`);
+          }
+        }
       }
-
-      // Sync stores
-      syncDesktopConfig(config);
-      saveStatus = $t("saved");
-      setTimeout(() => (saveStatus = ""), 3000);
-    } catch (e) {
-      saveStatus = "Error saving: " + e;
+      config.appearance.language = selectedLanguage;
+      const applyAutostart = retryAutostart || config.advanced.auto_start !== baseline.advanced.auto_start;
+      const saved = await invoke<AppConfig>("save_config", {
+        config: $state.snapshot(config),
+        baseline,
+      });
+      editConfig(saved);
+      try {
+        if (applyAutostart) await setAutostart(saved.advanced.auto_start);
+        retryAutostart = false;
+        saveStatus = $t("saved");
+        saveStatusTimer = setTimeout(() => (saveStatus = ""), 3000);
+      } catch (error) {
+        retryAutostart = true;
+        saveFailed = true;
+        saveStatus = "Settings saved. Could not update Windows autostart: " + error;
+      }
+    } catch (error) {
+      saveFailed = true;
+      saveStatus = "Error saving: " + error;
+    } finally {
+      saving = false;
     }
   }
 
@@ -218,49 +191,32 @@
     alignBusy = true;
     alignStatus = "";
     try {
-      // Prefer online authority (Aladhan) via desktop command.
-      const result = await invoke<{
-        offset: number;
-        observed: string;
-        calculated: string;
-        location_name: string;
-        source: string;
-      }>("align_hijri_for_location", {
-        locationIndex: config.current_location_index,
-        autoAlign: true,
-      });
-      // Reload config so location.hijri_offset is reflected
-      config = await invoke<AppConfig>("get_config");
-      alignStatus = `Aligned ${result.location_name}: offset ${result.offset >= 0 ? "+" : ""}${result.offset} (observed ${result.observed}, source ${result.source})`;
-    } catch (e) {
-      // Tauri requires observed fields – fetch Aladhan in UI then pass through
-      try {
-        const now = new Date();
-        const dd = String(now.getDate()).padStart(2, "0");
-        const mm = String(now.getMonth() + 1).padStart(2, "0");
-        const yyyy = now.getFullYear();
-        const response = await fetch(
-          `https://api.aladhan.com/v1/gToH/${dd}-${mm}-${yyyy}`,
-        );
-        if (!response.ok) throw new Error(`Aladhan HTTP ${response.status}`);
-        const data = await response.json();
-        const h = data.data.hijri;
-        const result = await invoke<{
-          offset: number;
-          observed: string;
-          location_name: string;
-        }>("align_hijri_for_location", {
-          locationIndex: config.current_location_index,
-          observedYear: parseInt(h.year, 10),
-          observedMonth: h.month.number,
-          observedDay: parseInt(h.day, 10),
-          autoAlign: true,
-        });
-        config = await invoke<AppConfig>("get_config");
-        alignStatus = `Aligned ${result.location_name}: offset ${result.offset >= 0 ? "+" : ""}${result.offset} (observed ${result.observed})`;
-      } catch (e2) {
-        alignStatus = `Align failed: ${String(e2)}`;
+      const location = config.locations[config.current_location_index];
+      if (!location || !baseline?.locations.some((city) => city.id === location.id)) {
+        throw new Error("Save this city before aligning its Hijri date.");
       }
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: location.timezone, day: "2-digit", month: "2-digit", year: "numeric",
+      }).formatToParts(now);
+      const date = ["day", "month", "year"].map((key) => parts.find((p) => p.type === key)?.value).join("-");
+      const response = await fetch(`https://api.aladhan.com/v1/gToH/${date}`);
+      if (!response.ok) throw new Error(`Aladhan HTTP ${response.status}`);
+      const h = (await response.json()).data.hijri;
+      const result = await invoke<{ offset: number; observed: string; location_name: string }>(
+        "align_hijri_for_location", {
+          locationId: location.id, observedYear: Number(h.year),
+          observedMonth: h.month.number, observedDay: Number(h.day), autoAlign: true,
+        },
+      );
+      location.hijri_offset = result.offset;
+      location.hijri_auto_align = true;
+      if (config.locations[config.current_location_index]?.id === location.id) {
+        config.hijri_offset = result.offset;
+      }
+      alignStatus = `Aligned ${result.location_name}: offset ${result.offset}, observed ${result.observed}.`;
+    } catch (error) {
+      alignStatus = "Align failed: " + error;
     } finally {
       alignBusy = false;
     }
@@ -274,6 +230,8 @@
     }
   }
 
+  let bundledFajrNotice = $state<string | null>(null);
+
   async function selectAdhanFile(prayer: string) {
     if (!config) return;
     try {
@@ -281,7 +239,12 @@
 
       if (selected && typeof selected === "string") {
         if (config.reminders[prayer]) {
-          config.reminders[prayer].custom_sound = selected;
+          const resolved = await invoke<string | null>(
+            "resolve_adhan_file", { prayer, path: selected },
+          );
+          config.reminders[prayer].custom_sound = resolved;
+          bundledFajrNotice = resolved === null ? prayer : null;
+          if (previewingPrayer === prayer) await stopPreview();
         }
       }
     } catch (e) {
@@ -291,6 +254,7 @@
 
   function clearAdhanFile(prayer: string) {
     if (config && config.reminders[prayer]) {
+      bundledFajrNotice = null;
       config.reminders[prayer].custom_sound = null;
       if (previewingPrayer === prayer) {
         void stopPreview();
@@ -335,9 +299,14 @@
     return previewingPrayer === prayer;
   }
 
+  function defaultSoundLabel(prayer: string): string {
+    if (prayer === "qiyam") return "Default Classic Alarm";
+    return prayer === "fajr" ? "Default Fajr Adhan" : "Default Standard Adhan";
+  }
+
   async function togglePreview(prayer: string) {
     if (!config) return;
-    if (previewBusy) return;
+    if (previewBusy || reminderPreviewBusy) return;
     previewBusy = true;
     previewError = "";
 
@@ -355,11 +324,13 @@
 
       // Stop any currently playing preview before switching prayers.
       await invoke("stop_audio").catch(() => {});
+      previewingReminderPrayer = null;
 
       const settings = config.reminders[prayer];
       const audio = {
         customPath: settings?.custom_sound ?? null,
         volume: config.audio.global_volume,
+        prayerVolume: settings.volume,
       };
       if (prayer === "qiyam") await invoke("play_reminder_sound", audio);
       else await invoke("play_adhan", { ...audio, isFajr: prayer === "fajr" });
@@ -408,7 +379,7 @@
 
   async function toggleReminderPreview(prayer: string) {
     if (!config) return;
-    if (reminderPreviewBusy) return;
+    if (reminderPreviewBusy || previewBusy) return;
     reminderPreviewBusy = true;
     reminderPreviewError = "";
 
@@ -421,11 +392,14 @@
 
       // Stop any currently playing preview before switching.
       await invoke("stop_audio").catch(() => {});
+      previewingPrayer = null;
+      previewPaused = false;
 
       const settings = config.reminders[prayer];
       await invoke("play_reminder_sound", {
         customPath: settings?.custom_reminder_sound ?? null,
         volume: config.audio.global_volume,
+        prayerVolume: settings.volume,
       });
 
       previewingReminderPrayer = prayer;
@@ -450,9 +424,20 @@
     }
   }
 
-  onMount(loadConfig);
+  onMount(() => {
+    void loadConfig();
+    return theme.subscribe((current) => {
+      if (config && baseline && config.appearance.theme === baseline.appearance.theme) {
+        config.appearance.theme = current;
+        baseline.appearance.theme = current;
+      }
+    });
+  });
   onDestroy(() => {
-    invoke("stop_audio").catch(() => {});
+    clearTimeout(saveStatusTimer);
+    if (previewingPrayer || previewingReminderPrayer) {
+      invoke("stop_audio").catch(() => {});
+    }
   });
 </script>
 
@@ -479,13 +464,15 @@
       <div class="flex items-center gap-3 w-full md:w-auto justify-end z-10">
         {#if saveStatus}
           <span
-            class="text-green-400 text-sm font-medium bg-green-900/20 px-3 py-1 rounded-full border border-green-500/30"
+            role="status"
+            class="{saveFailed ? 'text-red-400' : 'text-green-400'} text-sm font-medium px-3 py-1 rounded-full border border-green-500/30"
             transition:fade>{saveStatus}</span
           >
         {/if}
         <button
           type="button"
           onclick={saveConfig}
+          disabled={!config || saving || alignBusy || locating}
           class="bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-[var(--on-accent)] px-6 py-2.5 rounded-xl font-medium transition flex items-center gap-2 w-full sm:w-auto justify-center"
         >
           <svg
@@ -517,6 +504,7 @@
       </div>
     {:else if config}
       <div
+        inert={saving}
         class="glass-card overflow-hidden flex flex-col md:flex-row flex-1 min-h-0"
       >
         <!-- Sidebar Tabs -->
@@ -808,7 +796,6 @@
               <div class="space-y-5">
                 {#each prayerOrder.filter((p) => p in config!.reminders) as prayer}
                   {@const settings = config!.reminders[prayer]}
-                  {@const reminderMinutesId = `reminder-minutes-${prayer}`}
                   <div
                     class="bg-[var(--glass-bg)] rounded-2xl border border-[var(--glass-border)] overflow-hidden transition hover:bg-[var(--text-main)]/5"
                   >
@@ -863,7 +850,7 @@
                                   id={`reminder-before-${prayer}`}
                                   type="number"
                                   bind:value={settings.minutes_before}
-                                  min="0"
+                                  min="1"
                                   max="60"
                                   disabled={!settings.before_enabled}
                                   class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-[var(--accent)] outline-none"
@@ -876,7 +863,8 @@
                               >
                                 <input
                                   type="checkbox"
-                                  bind:checked={settings.before_enabled}
+                                  checked={settings.before_enabled}
+                                  onchange={(event) => togglePhase(settings, "before", event.currentTarget.checked)}
                                   class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
                                 <span class="text-sm">Enable Before Reminder</span>
@@ -917,7 +905,7 @@
                                   bind:checked={settings.show_notification}
                                   class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
-                                <span class="text-sm">Show Notification</span>
+                                <span class="text-sm">Show notifications for all enabled phases</span>
                               </label>
                               <label
                                 class="settings-toggle-row"
@@ -934,7 +922,7 @@
                                   class="flex justify-between text-sm mb-1.5"
                                 >
                                   <span class="text-[var(--text-muted)]"
-                                    >Volume</span
+                                    >Prayer volume</span
                                   >
                                   <span
                                     class="font-mono text-[var(--text-muted)]"
@@ -968,13 +956,13 @@
                                   >After Prayer (Minutes)</span
                                 >
                                 <span class="block text-xs text-[var(--text-muted)] mb-3">
-                                  Keep a post-prayer reminder active for a short window.
+                                  Show one reminder this many minutes after the prayer.
                                 </span>
                                 <input
                                   id={`reminder-after-${prayer}`}
                                   type="number"
                                   bind:value={settings.minutes_after}
-                                  min="0"
+                                  min="1"
                                   max="60"
                                   disabled={!settings.after_enabled}
                                   class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-[var(--accent)] outline-none"
@@ -987,7 +975,8 @@
                               >
                                 <input
                                   type="checkbox"
-                                  bind:checked={settings.after_enabled}
+                                  checked={settings.after_enabled}
+                                  onchange={(event) => togglePhase(settings, "after", event.currentTarget.checked)}
                                   class="accent-[var(--accent)] w-4 h-4 rounded"
                                 />
                                 <span class="text-sm">Enable After Reminder</span>
@@ -1070,12 +1059,17 @@
                               </div>
                               <div
                                 class="truncate text-sm font-mono text-[var(--text-main)] bg-[var(--text-main)]/5 p-2 rounded border border-[var(--glass-border)]"
-                                title={settings.custom_sound || "Default"}
+                                title={settings.custom_sound || defaultSoundLabel(prayer)}
                               >
                                 {settings.custom_sound
                                   ? settings.custom_sound.split(/[\\/]/).pop()
-                                  : "Default App Sound"}
+                                  : defaultSoundLabel(prayer)}
                               </div>
+                              {#if bundledFajrNotice === prayer}
+                                <p class="mt-2 text-xs text-[var(--text-muted)]" role="status">
+                                  The bundled Fajr Adhan is for Fajr. This prayer uses its default sound.
+                                </p>
+                              {/if}
                             </div>
                             <div class="settings-action-row">
                               <button
@@ -1366,8 +1360,9 @@
                     class="w-full accent-[var(--accent)] h-2 bg-[var(--text-main)]/10 rounded-lg appearance-none cursor-pointer hover:bg-[var(--text-main)]/20 transition-colors"
                   />
                   <p class="text-xs text-[var(--text-muted)] mt-3 leading-relaxed">
-                    Per-prayer volume can be set separately in the Reminders
-                    tab.
+                    Prayer sounds and previews use this level multiplied by the
+                    prayer volume in Reminders. At 50% on both sliders, playback is 25%.
+                    Agenda alarms use global volume alone.
                   </p>
                 </div>
               </div>

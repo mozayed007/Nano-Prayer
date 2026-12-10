@@ -1,5 +1,7 @@
 # NanoPrayer v0.1.7 prerelease
 
+For later Windows downloads and fixes, see the [release history](RELEASE-HISTORY.md).
+
 v0.1.7 is a Windows x64 prerelease. The installer upgrade, audible output, and in-game frame-time checks are still pending. [v0.1.7 on GitHub](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.7)
 
 ## Draft release notes

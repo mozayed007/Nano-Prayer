@@ -1,5 +1,7 @@
 # NanoPrayer v0.1.8 prerelease
 
+For later Windows downloads and fixes, see the [release history](RELEASE-HISTORY.md).
+
 This Windows x64 patch restores the standalone prayer alert and updates the build tooling. [GitHub release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.8)
 
 ## Draft release notes

@@ -122,10 +122,9 @@ fn run(args: &Args) -> CliResult<serde_json::Value> {
             let prayer = args
                 .flag("--prayer")
                 .ok_or_else(|| "--prayer is required".to_string())?;
-            let config = AppConfig::load().unwrap_or_default();
-            let mut reminder = config.reminder_for(&prayer.to_lowercase());
-            apply_reminder_flags(args, &mut reminder)?;
-            to_value(agent::update_reminder(prayer, reminder))
+            to_value(agent::edit_reminder(prayer, |reminder| {
+                apply_reminder_flags(args, reminder).map_err(nano_pray_core::Error::Config)
+            }))
         }
         Some("log") if args.position(1) == Some("complete") => {
             let prayer = args
@@ -168,6 +167,12 @@ fn apply_reminder_flags(args: &Args, reminder: &mut ReminderConfig) -> CliResult
     }
     if let Some(value) = args.flag("--play-adhan") {
         reminder.play_adhan = parse_bool(value)?;
+    }
+    if let Some(value) = args.flag("--play-sound-before") {
+        reminder.play_sound_before = parse_bool(value)?;
+    }
+    if let Some(value) = args.flag("--play-sound-after") {
+        reminder.play_sound_after = parse_bool(value)?;
     }
     if let Some(value) = args.flag("--show-notification") {
         reminder.show_notification = parse_bool(value)?;

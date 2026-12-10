@@ -2,6 +2,12 @@
 
 The public release links below identify historical downloads.
 
+## v0.1.20 prerelease
+
+- Previews and scheduled prayer sounds apply the same master and prayer volume. Daytime prayers with a saved reference to the bundled Fajr recording use the standard Adhan.
+- Before and After Prayer use their saved switches and delays. Changing the volume or sound keeps an already delivered reminder from replaying at the same deadline.
+- Settings saves preserve unrelated preference changes made while the form was open. Qiyam has its own entry in Reminders. [Release notes](PRERELEASE-0.1.20.md#draft-release-notes) · [Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.20)
+
 ## v0.1.19 prerelease
 
 - Added **Remind in 5 min** to the on-time prayer alert and its repeats. It replaces After Prayer for the current occurrence and allows six repeats.

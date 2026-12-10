@@ -1,7 +1,7 @@
 use rodio::{Decoder, OutputStream, Sink};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{channel, RecvTimeoutError, Sender},
@@ -119,6 +119,21 @@ impl AudioPlayer {
         self.alive.load(Ordering::SeqCst)
     }
 
+    pub fn play_scheduled_sound(
+        &self,
+        custom: Option<&Path>,
+        bundled: &'static [u8],
+        volume: f32,
+    ) -> Result<(), String> {
+        if let Some(path) = custom {
+            if path.is_file() {
+                return self.play_file(path.to_owned(), volume);
+            }
+            tracing::warn!(?path, "Custom audio unavailable, using bundled sound");
+        }
+        self.play_embedded(bundled, volume)
+    }
+
     pub fn play_file(&self, path: PathBuf, volume: f32) -> Result<(), String> {
         if !self.is_alive() {
             tracing::error!("Cannot play file: audio thread is not alive");
@@ -186,4 +201,37 @@ pub fn default_adhan_bytes(is_fajr: bool) -> &'static [u8] {
     }
 }
 
+pub const REMINDER_SOUND: &[u8] = include_bytes!("../assets/classic_alarm.mp3");
+
+pub fn playback_volume(global: f32, prayer: f32) -> f32 {
+    global.clamp(0.0, 1.0) * prayer.clamp(0.0, 1.0)
+}
+
 pub struct AudioState(pub std::sync::Arc<AudioPlayer>);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_volume_controls_apply_and_either_can_silence_playback() {
+        assert_eq!(playback_volume(0.5, 0.5), 0.25);
+        assert_eq!(playback_volume(0.0, 1.0), 0.0);
+        assert_eq!(playback_volume(1.0, 0.0), 0.0);
+        assert_eq!(playback_volume(1.5, 0.25), 0.25);
+    }
+
+    #[test]
+    fn separate_recordings_for_fajr_regular_adhan_and_reminders() {
+        assert_eq!(
+            default_adhan_bytes(true),
+            include_bytes!("../assets/adhan_fajr.mp3").as_slice()
+        );
+        assert_eq!(
+            default_adhan_bytes(false),
+            include_bytes!("../assets/adhan.mp3").as_slice()
+        );
+        assert_ne!(default_adhan_bytes(true), default_adhan_bytes(false));
+        assert_ne!(default_adhan_bytes(false), REMINDER_SOUND);
+    }
+}

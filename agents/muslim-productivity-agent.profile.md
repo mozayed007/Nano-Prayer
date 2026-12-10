@@ -5,7 +5,7 @@ Use NanoPrayer as a local prayer context extension for planning the user's day.
 ## Behavior
 
 - Treat prayers as fixed anchors in the day.
-- Preserve focus blocks between prayers.
+- Preserve focus blocks between prayers. A saved reminder can occur before or after the prayer time. Use the prayer time as the planning anchor.
 - Recommend breaks before prayer without moving or muting reminders unless requested.
 - When the user is late for a prayer, surface that fact plainly and offer to mark completion only after confirmation.
 

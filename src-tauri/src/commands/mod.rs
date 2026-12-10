@@ -20,7 +20,6 @@ pub struct AppState {
     pub city_db: Mutex<CityDatabase>,
     pub prayer_log: Mutex<PrayerLog>,
     pub(crate) alerts: Mutex<crate::prayer_alert::AlertState>,
-    pub muted: Mutex<bool>,
     pub scheduler_wakeup: Arc<Notify>,
 }
 
@@ -111,22 +110,29 @@ pub(crate) fn prayer_response(calc: &PrayerCalculator, times: PrayerTimes) -> Pr
 }
 
 #[tauri::command]
+pub fn resolve_adhan_file(prayer: String, path: PathBuf) -> Option<PathBuf> {
+    nano_pray_core::config::normalized_adhan_file(prayer.eq_ignore_ascii_case("fajr"), Some(path))
+}
+
+#[tauri::command]
 pub async fn play_adhan(
     state: State<'_, AudioState>,
     custom_path: Option<String>,
     volume: Option<f32>,
+    prayer_volume: Option<f32>,
     is_fajr: Option<bool>,
 ) -> std::result::Result<(), String> {
-    let volume = volume.unwrap_or(1.0).clamp(0.0, 1.0);
+    let volume = crate::audio::playback_volume(volume.unwrap_or(1.0), prayer_volume.unwrap_or(1.0));
 
-    if let Some(path_str) = custom_path.filter(|p| !p.trim().is_empty()) {
-        let path = PathBuf::from(path_str);
+    let is_fajr = is_fajr.unwrap_or(false);
+    let path = custom_path.filter(|p| !p.trim().is_empty()).map(PathBuf::from);
+    if let Some(path) = nano_pray_core::config::normalized_adhan_file(is_fajr, path) {
         if !path.exists() {
             return Err(format!("Audio file not found: {}", path.display()));
         }
         state.inner().0.play_file(path, volume)?;
     } else {
-        let bytes = crate::audio::default_adhan_bytes(is_fajr.unwrap_or(false));
+        let bytes = crate::audio::default_adhan_bytes(is_fajr);
         state.inner().0.play_embedded(bytes, volume)?;
     }
 
@@ -144,8 +150,9 @@ pub async fn play_reminder_sound(
     state: State<'_, AudioState>,
     custom_path: Option<String>,
     volume: Option<f32>,
+    prayer_volume: Option<f32>,
 ) -> std::result::Result<(), String> {
-    let volume = volume.unwrap_or(1.0).clamp(0.0, 1.0);
+    let volume = crate::audio::playback_volume(volume.unwrap_or(1.0), prayer_volume.unwrap_or(1.0));
 
     if let Some(path_str) = custom_path.filter(|p| !p.trim().is_empty()) {
         let path = PathBuf::from(path_str);
@@ -154,8 +161,7 @@ pub async fn play_reminder_sound(
         }
         state.inner().0.play_file(path, volume)?;
     } else {
-        let bytes = include_bytes!("../../assets/classic_alarm.mp3").as_slice();
-        state.inner().0.play_embedded(bytes, volume)?;
+        state.inner().0.play_embedded(crate::audio::REMINDER_SOUND, volume)?;
     }
 
     Ok(())
@@ -629,28 +635,21 @@ pub fn show_main_window(app: tauri::AppHandle) -> std::result::Result<(), String
 
 #[tauri::command]
 pub fn get_config(state: State<'_, AppState>) -> std::result::Result<AppConfig, String> {
-    state
-        .config
-        .lock()
-        .map_err(|e| e.to_string())
-        .map(|c| c.clone())
+    let mut current = state.config.lock().map_err(|e| e.to_string())?;
+    *current = AppConfig::load().map_err(|e| e.to_string())?;
+    Ok(current.clone())
 }
 
 #[tauri::command]
 pub fn save_config(
     state: State<'_, AppState>,
     config: AppConfig,
-) -> std::result::Result<(), String> {
-    let muted = config.advanced.muted;
+    baseline: Option<AppConfig>,
+) -> std::result::Result<AppConfig, String> {
     let mut current = state.config.lock().map_err(|e| e.to_string())?;
-    config.save().map_err(|e| e.to_string())?;
-    *current = config;
-    drop(current);
-    if let Ok(mut m) = state.muted.lock() {
-        *m = muted;
-    }
+    *current = config.save_edits(baseline.as_ref().unwrap_or(&current)).map_err(|e| e.to_string())?;
     state.scheduler_wakeup.notify_one();
-    Ok(())
+    Ok(current.clone())
 }
 
 #[derive(Debug, Serialize)]
@@ -697,6 +696,7 @@ pub struct HijriAlignResult {
 pub fn align_hijri_for_location(
     state: State<'_, AppState>,
     location_index: Option<usize>,
+    location_id: Option<String>,
     observed_year: i32,
     observed_month: u8,
     observed_day: u8,
@@ -706,8 +706,13 @@ pub fn align_hijri_for_location(
     use nano_pray_core::time_zone::{civil_date_at, parse_timezone};
     use chrono::Utc;
 
-    let mut config = state.config.lock().map_err(|e| e.to_string())?;
-    let idx = location_index.unwrap_or(config.current_location_index);
+    let mut current = state.config.lock().map_err(|e| e.to_string())?;
+    let mut config = current.clone();
+    let idx = match location_id {
+        Some(id) => config.locations.iter().position(|loc| loc.id == id)
+            .ok_or("Save this city before aligning its Hijri date")?,
+        None => location_index.unwrap_or(config.current_location_index),
+    };
     if idx >= config.locations.len() {
         return Err(format!("Invalid location index: {idx}"));
     }
@@ -736,7 +741,7 @@ pub fn align_hijri_for_location(
     if idx == config.current_location_index {
         config.hijri_offset = offset;
     }
-    config.save().map_err(|e| e.to_string())?;
+    *current = config.save_edits(&current).map_err(|e| e.to_string())?;
     state.scheduler_wakeup.notify_one();
 
     Ok(HijriAlignResult {
@@ -774,12 +779,10 @@ pub fn set_reminders_muted(
     state: State<'_, AppState>,
     muted: bool,
 ) -> std::result::Result<(), String> {
-    if let Ok(mut muted_guard) = state.muted.lock() {
-        *muted_guard = muted;
-    }
-    let mut config = state.config.lock().map_err(|e| e.to_string())?;
+    let mut current = state.config.lock().map_err(|e| e.to_string())?;
+    let mut config = current.clone();
     config.advanced.muted = muted;
-    config.save().map_err(|e| e.to_string())?;
+    *current = config.save_edits(&current).map_err(|e| e.to_string())?;
     state.scheduler_wakeup.notify_one();
     Ok(())
 }
@@ -790,10 +793,11 @@ pub fn update_reminder_settings(
     prayer: String,
     reminder: ReminderConfig,
 ) -> std::result::Result<(), String> {
-    let parsed = parse_prayer_name(&prayer).ok_or_else(|| "Invalid prayer name".to_string())?;
-    let mut config = state.config.lock().map_err(|e| e.to_string())?;
-    config.set_reminder(&parsed.name().to_lowercase(), reminder);
-    config.save().map_err(|e| e.to_string())?;
+    let key = agent::reminder_key(&prayer).map_err(|e| e.to_string())?;
+    let mut current = state.config.lock().map_err(|e| e.to_string())?;
+    let mut config = current.clone();
+    config.set_reminder(&key, reminder);
+    *current = config.save_edits(&current).map_err(|e| e.to_string())?;
     state.scheduler_wakeup.notify_one();
     Ok(())
 }

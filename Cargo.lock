@@ -2466,7 +2466,7 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-cli"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "chrono",
  "nano-pray-core",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-core"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2494,7 +2494,7 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-mcp"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "chrono",
  "nano-pray-core",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "nano-pray-reminder"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "chrono",
  "iana-time-zone",

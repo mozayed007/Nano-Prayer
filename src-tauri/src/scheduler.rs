@@ -1,22 +1,26 @@
-use crate::audio::AudioState;
+use crate::audio::{default_adhan_bytes, playback_volume, AudioState, REMINDER_SOUND};
 use crate::commands::AppState;
 use crate::prayer_alert::{self, AlertKind, Occurrence};
 use chrono::{DateTime, NaiveDate, Utc};
 use nano_pray_core::config::{AppConfig, ReminderConfig};
 use nano_pray_core::prayer::{Prayer, PrayerInfo, PrayerTimes, QiyamWindow};
-use nano_pray_core::reminder::{adaptive_scheduler_sleep_secs, is_quiet_hour};
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use nano_pray_core::reminder::{
+    adaptive_scheduler_sleep_secs, is_quiet_hour, reminder_offsets, ReminderType,
+};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 pub struct Scheduler {
     app: AppHandle,
+    settings_path: Option<PathBuf>,
+    settings_revision: Option<(SystemTime, u64)>,
     schedule: Option<PrayerSchedule>,
-    fired_reminders: HashSet<(NaiveDate, Prayer, &'static str)>,
-    last_reminder_signatures: HashMap<Prayer, ReminderSignature>,
+    fired_reminders: HashSet<((NaiveDate, Prayer), i32)>,
     last_tooltip: Option<String>,
-    fired_qiyam: HashSet<(NaiveDate, &'static str)>,
+    fired_qiyam: HashSet<(NaiveDate, i32)>,
 }
 
 struct PrayerSchedule {
@@ -55,54 +59,14 @@ impl PrayerSchedule {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct ReminderSignature {
-    enabled: bool,
-    before_enabled: bool,
-    minutes_before: i32,
-    play_sound_before: bool,
-    play_adhan: bool,
-    after_enabled: bool,
-    minutes_after: i32,
-    play_sound_after: bool,
-    custom_sound: Option<String>,
-    custom_reminder_sound: Option<String>,
-    volume_bits: u32,
-    show_notification: bool,
-}
-
-impl ReminderSignature {
-    fn from_config(config: &ReminderConfig) -> Self {
-        Self {
-            enabled: config.enabled,
-            before_enabled: config.before_enabled,
-            minutes_before: config.minutes_before,
-            play_sound_before: config.play_sound_before,
-            play_adhan: config.play_adhan,
-            after_enabled: config.after_enabled,
-            minutes_after: config.minutes_after,
-            play_sound_after: config.play_sound_after,
-            custom_sound: config
-                .custom_sound
-                .as_ref()
-                .map(|path| path.to_string_lossy().to_string()),
-            custom_reminder_sound: config
-                .custom_reminder_sound
-                .as_ref()
-                .map(|path| path.to_string_lossy().to_string()),
-            volume_bits: config.volume.to_bits(),
-            show_notification: config.show_notification,
-        }
-    }
-}
-
 impl Scheduler {
     pub fn new(app: AppHandle) -> Self {
         Self {
             app,
+            settings_path: AppConfig::configuration_path().ok(),
+            settings_revision: None,
             schedule: None,
             fired_reminders: HashSet::new(),
-            last_reminder_signatures: HashMap::new(),
             last_tooltip: None,
             fired_qiyam: HashSet::new(),
         }
@@ -133,7 +97,19 @@ impl Scheduler {
     /// Runs one reminder pass using cached civil-day schedules.
     fn check(&mut self) -> Result<u64, String> {
         let state = self.app.state::<AppState>();
-        let config = state.config.lock().map_err(|e| e.to_string())?.clone();
+        let mut current = state.config.lock().map_err(|e| e.to_string())?;
+        if let Some(path) = &self.settings_path {
+            match read_changed_config(path, &mut self.settings_revision) {
+                Ok(Some(updated)) => {
+                    *current = updated;
+                    self.schedule = None;
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!("Could not reload prayer settings: {error}"),
+            }
+        }
+        let config = current.clone();
+        drop(current);
 
         let now = Utc::now();
         let agenda_edge = crate::agenda::tick(&self.app, &config, now);
@@ -144,7 +120,8 @@ impl Scheduler {
             .is_some_and(|schedule| schedule.today == today)
         {
             let cutoff = today - chrono::Duration::days(2);
-            self.fired_reminders.retain(|(date, _, _)| *date >= cutoff);
+            self.fired_reminders
+                .retain(|((date, _), _)| *date >= cutoff);
             self.fired_qiyam.retain(|(date, _)| *date >= cutoff);
             schedule = Some(PrayerSchedule::new(&config, today));
         }
@@ -211,16 +188,26 @@ impl Scheduler {
             for day in &schedule.days {
                 for prayer_info in &day.prayers {
                     let reminder = config.reminder_for(&prayer_info.prayer.name().to_lowercase());
-                    if let Some(event_in) = seconds_to_reminder_edge(prayer_info, &reminder, now) {
-                        nearest_event_secs = nearest_event_secs.into_iter().chain([event_in]).min();
-                    }
-                    self.check_prayer(day.date, &reminder, prayer_info, now);
+                    let edge = self.check_prayer(
+                        day.date,
+                        &reminder,
+                        prayer_info,
+                        now,
+                        config.audio.global_volume,
+                    );
+                    nearest_event_secs = nearest_event_secs.into_iter().chain(edge).min();
                 }
             }
 
             let qiyam = config.reminder_for("qiyam");
             for (evening, window) in &schedule.qiyam {
-                let edge = self.check_qiyam(*evening, window.start_utc, &qiyam, now);
+                let edge = self.check_qiyam(
+                    *evening,
+                    window.start_utc,
+                    &qiyam,
+                    now,
+                    config.audio.global_volume,
+                );
                 nearest_event_secs = nearest_event_secs.into_iter().chain(edge).min();
             }
         }
@@ -245,6 +232,7 @@ impl Scheduler {
                     &reminder,
                     format!("{prayer} Reminder"),
                     format!("You asked to be reminded about {prayer}."),
+                    config.audio.global_volume,
                 );
             }
         }
@@ -253,7 +241,9 @@ impl Scheduler {
             .into_iter()
             .chain(next_repeat.map(|deadline| (deadline - now).num_seconds()))
             .min();
-        adaptive_scheduler_sleep_secs(nearest_event_secs)
+        // External settings writers cannot wake this process. Poll within the
+        // 90-second delivery grace so a newly enabled reminder can still fire.
+        adaptive_scheduler_sleep_secs(nearest_event_secs).min(60)
     }
 
     fn check_qiyam(
@@ -262,51 +252,31 @@ impl Scheduler {
         start: DateTime<Utc>,
         reminder: &ReminderConfig,
         now: DateTime<Utc>,
+        global_volume: f32,
     ) -> Option<i64> {
-        let mut next = None;
-        let phases = [
-            (
-                "before",
-                reminder.before_enabled && reminder.minutes_before > 0,
-                -i64::from(reminder.minutes_before),
-                reminder.play_sound_before,
-                "Qiyam starts soon",
-            ),
-            ("on_time", true, 0, reminder.play_adhan, "Qiyam time begins"),
-            (
-                "after",
-                reminder.after_enabled && reminder.minutes_after > 0,
-                i64::from(reminder.minutes_after),
-                reminder.play_sound_after,
-                "Qiyam reminder",
-            ),
-        ];
-        for (phase, enabled, offset, sound, message) in phases {
-            if !enabled || (!sound && !reminder.show_notification) {
-                continue;
+        let (due, next) = due_reminders(&mut self.fired_qiyam, evening, start, reminder, now);
+        for kind in due {
+            let (sound, message) = match kind {
+                ReminderType::Before => (reminder.play_sound_before, "Qiyam starts soon"),
+                ReminderType::OnTime => (reminder.play_adhan, "Qiyam time begins"),
+                ReminderType::After => (reminder.play_sound_after, "Qiyam reminder"),
+            };
+            if reminder.show_notification {
+                let _ = self.send_notification("Qiyam", message);
             }
-            let seconds = (start + chrono::Duration::minutes(offset) - now).num_seconds();
-            if seconds > 0 {
-                next = next.into_iter().chain([seconds]).min();
-            } else if due_now(seconds) && self.fired_qiyam.insert((evening, phase)) {
-                if reminder.show_notification {
-                    let _ = self.send_notification("Qiyam", message);
-                }
-                if sound {
-                    let file = if phase == "on_time" {
-                        &reminder.custom_sound
-                    } else {
-                        &reminder.custom_reminder_sound
-                    };
-                    let state = self.app.state::<AudioState>();
-                    if let Some(path) = file.as_ref().and_then(|p| p.canonicalize().ok()) {
-                        let _ = state.0.play_file(path, reminder.volume);
-                    } else {
-                        let _ = state.0.play_embedded(
-                            include_bytes!("../assets/classic_alarm.mp3"),
-                            reminder.volume,
-                        );
-                    }
+            if sound {
+                let file = if kind == ReminderType::OnTime {
+                    &reminder.custom_sound
+                } else {
+                    &reminder.custom_reminder_sound
+                };
+                let state = self.app.state::<AudioState>();
+                if let Err(err) = state.0.play_scheduled_sound(
+                    file.as_deref(),
+                    REMINDER_SOUND,
+                    playback_volume(global_volume, reminder.volume),
+                ) {
+                    tracing::warn!("Could not play Qiyam reminder audio: {err}");
                 }
             }
         }
@@ -319,89 +289,57 @@ impl Scheduler {
         reminder_config: &ReminderConfig,
         info: &PrayerInfo,
         now: DateTime<Utc>,
-    ) {
-        let signature = ReminderSignature::from_config(reminder_config);
-
-        if self
-            .last_reminder_signatures
-            .get(&info.prayer)
-            .is_some_and(|previous| previous != &signature)
-        {
-            self.fired_reminders
-                .retain(|(_, prayer, _)| *prayer != info.prayer);
-            tracing::info!("Reminder config updated for {}", info.prayer);
-        }
-        self.last_reminder_signatures.insert(info.prayer, signature);
-
-        if !reminder_config.enabled {
-            return;
-        }
-
-        // Absolute countdown from UTC (DST-safe); do not use wall-clock Local diffs.
+        global_volume: f32,
+    ) -> Option<i64> {
         let occurrence = Occurrence {
             date,
             prayer: info.prayer,
         };
-        let diff_secs = info.time_utc.signed_duration_since(now).num_seconds();
-        let diff = diff_secs / 60; // minutes for message text
-
-        // 1. "Before" reminder — fires once per prayer per day
-        let before_window_secs = (reminder_config.minutes_before as i64).saturating_mul(60);
-        if reminder_config.before_enabled
-            && reminder_config.minutes_before > 0
-            && diff_secs > 0
-            && diff_secs <= before_window_secs
-        {
-            let key = (date, info.prayer, "before");
-            if !self.fired_reminders.contains(&key) {
-                let title = format!("{} Reminder", info.prayer);
-                let body = format!(
-                    "{} is in {} minutes at {}",
-                    info.prayer,
-                    diff,
-                    info.time.format("%H:%M")
-                );
-
-                self.dispatch_alert(occurrence, AlertKind::Before, reminder_config, title, body);
-
-                self.fired_reminders.insert(key);
-            }
+        let (due, next) = due_reminders(
+            &mut self.fired_reminders,
+            (date, info.prayer),
+            info.time_utc,
+            reminder_config,
+            now,
+        );
+        for phase in due {
+            let (kind, title, body) = match phase {
+                ReminderType::Before => (
+                    AlertKind::Before,
+                    format!("{} Reminder", info.prayer),
+                    format!(
+                        "{} is in {} minutes at {}",
+                        info.prayer,
+                        ((info.time_utc - now).num_seconds() + 59) / 60,
+                        info.time.format("%H:%M")
+                    ),
+                ),
+                ReminderType::OnTime => (
+                    AlertKind::OnTime,
+                    format!("Time for {}", info.prayer),
+                    format!("It is now time for {}", info.prayer),
+                ),
+                ReminderType::After => (
+                    AlertKind::After,
+                    format!("{} Passed", info.prayer),
+                    format!(
+                        "{} was {} minutes ago at {}",
+                        info.prayer,
+                        (now - info.time_utc).num_minutes(),
+                        info.time.format("%H:%M")
+                    ),
+                ),
+            };
+            self.dispatch_alert(
+                occurrence,
+                kind,
+                reminder_config,
+                title,
+                body,
+                global_volume,
+            );
         }
-
-        // 2. "On time" reminder — fires once per prayer per day.
-        // Use a 90s window so adaptive polling (5s near edge) does not miss the moment.
-        if due_now(diff_secs) && self.fired_reminders.insert((date, info.prayer, "on_time")) {
-            let title = format!("Time for {}", info.prayer);
-            let body = format!("It is now time for {}", info.prayer);
-
-            self.dispatch_alert(occurrence, AlertKind::OnTime, reminder_config, title, body);
-
-            // Also mark "before" as done so it doesn't fire if scheduler catches up
-            self.fired_reminders.insert((date, info.prayer, "before"));
-        }
-
-        // 3. "After" reminder — fires once per prayer per day
-        let after_delay_secs = i64::from(reminder_config.minutes_after) * 60;
-        if reminder_config.after_enabled
-            && reminder_config.minutes_after > 0
-            && due_now(diff_secs + after_delay_secs)
-        {
-            let key = (date, info.prayer, "after");
-            if !self.fired_reminders.contains(&key) {
-                let past_minutes = -diff;
-                let title = format!("{} Passed", info.prayer);
-                let body = format!(
-                    "{} was {} minutes ago at {}",
-                    info.prayer,
-                    past_minutes,
-                    info.time.format("%H:%M")
-                );
-
-                self.dispatch_alert(occurrence, AlertKind::After, reminder_config, title, body);
-
-                self.fired_reminders.insert(key);
-            }
-        }
+        next
     }
 
     fn dispatch_alert(
@@ -411,30 +349,38 @@ impl Scheduler {
         reminder: &ReminderConfig,
         title: String,
         body: String,
+        global_volume: f32,
     ) {
         let state = self.app.state::<AppState>();
         let Ok(mut alerts) = state.alerts.lock() else {
             tracing::error!("Prayer alert state unavailable");
             return;
         };
-        // A settings edit can clear fired phases while the original on-time window is still due.
-        if matches!(kind, AlertKind::OnTime | AlertKind::After) && alerts.overrides_after(occurrence) {
+        if kind == AlertKind::After && alerts.overrides_after(occurrence) {
             return;
         }
         let sound = match kind {
-            AlertKind::OnTime if reminder.play_adhan => {
-                self.trigger_adhan(occurrence.prayer, reminder)
-            }
+            AlertKind::OnTime if reminder.play_adhan => Some((
+                &reminder.custom_sound,
+                default_adhan_bytes(occurrence.prayer == Prayer::Fajr),
+            )),
             AlertKind::Before if reminder.play_sound_before => {
-                self.trigger_beep(occurrence.prayer, reminder)
+                Some((&reminder.custom_reminder_sound, REMINDER_SOUND))
             }
             AlertKind::After | AlertKind::Repeat if reminder.play_sound_after => {
-                self.trigger_beep(occurrence.prayer, reminder)
+                Some((&reminder.custom_reminder_sound, REMINDER_SOUND))
             }
-            _ => Ok(()),
+            _ => None,
         };
-        if let Err(error) = sound {
-            tracing::warn!("Could not play prayer alert audio: {error}");
+        if let Some((custom, bundled)) = sound {
+            let audio = self.app.state::<AudioState>();
+            if let Err(error) = audio.0.play_scheduled_sound(
+                custom.as_deref(),
+                bundled,
+                playback_volume(global_volume, reminder.volume),
+            ) {
+                tracing::warn!("Could not play prayer alert audio: {error}");
+            }
         }
         if reminder.show_notification {
             let alert = alerts.open(occurrence, kind, title, body, Utc::now());
@@ -453,83 +399,45 @@ impl Scheduler {
             .show()
             .map_err(|e| e.to_string())
     }
-
-    /// Plays the adhan sound (for on-time prayer alerts).
-    fn trigger_adhan(&self, prayer: Prayer, reminder: &ReminderConfig) -> Result<(), String> {
-        let audio_state = self.app.state::<AudioState>();
-        let mut played_custom = false;
-        if let Some(path) = &reminder.custom_sound {
-            match std::path::PathBuf::from(path).canonicalize() {
-                Ok(path_buf) => {
-                    let _ = audio_state.0.play_file(path_buf, reminder.volume);
-                    played_custom = true;
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        "Custom adhan sound '{:?}' not found for {}, falling back to default",
-                        path,
-                        prayer
-                    );
-                }
-            }
-        }
-        if !played_custom {
-            tracing::info!("Playing Default Adhan for {}", prayer);
-            let bytes = crate::audio::default_adhan_bytes(prayer == Prayer::Fajr);
-            let _ = audio_state.0.play_embedded(bytes, reminder.volume);
-        }
-        Ok(())
-    }
-
-    /// Plays a beep/alarm sound (for before/after reminders).
-    fn trigger_beep(&self, prayer: Prayer, reminder: &ReminderConfig) -> Result<(), String> {
-        let audio_state = self.app.state::<AudioState>();
-        if let Some(path) = &reminder.custom_reminder_sound {
-            if let Ok(path_buf) = std::path::PathBuf::from(path).canonicalize() {
-                tracing::info!("Playing custom reminder sound for {}", prayer);
-                let _ = audio_state.0.play_file(path_buf, reminder.volume);
-            } else {
-                tracing::warn!(
-                    "Custom reminder sound not found for {}, falling back to classic alarm",
-                    prayer
-                );
-                let bytes = include_bytes!("../assets/classic_alarm.mp3").as_slice();
-                let _ = audio_state.0.play_embedded(bytes, reminder.volume);
-            }
-        } else {
-            tracing::info!("Playing classic alarm reminder for {}", prayer);
-            let bytes = include_bytes!("../assets/classic_alarm.mp3").as_slice();
-            let _ = audio_state.0.play_embedded(bytes, reminder.volume);
-        }
-        Ok(())
-    }
 }
 
-fn due_now(seconds_until: i64) -> bool {
-    (-89..=0).contains(&seconds_until)
+fn read_changed_config(
+    path: &Path,
+    previous: &mut Option<(SystemTime, u64)>,
+) -> nano_pray_core::error::Result<Option<AppConfig>> {
+    let metadata = std::fs::metadata(path)?;
+    let revision = (metadata.modified()?, metadata.len());
+    if *previous == Some(revision) {
+        return Ok(None);
+    }
+    let config = AppConfig::load_at(path)?;
+    *previous = Some(revision);
+    Ok(Some(config))
 }
 
-/// Seconds until the next before/on-time/after edge for this prayer (for adaptive sleep).
-fn seconds_to_reminder_edge(
-    info: &PrayerInfo,
+/// An occurrence and its signed minute offset identify a delivery. A volume or
+/// sound edit cannot replay it. A new offset gets its own deadline.
+fn due_reminders<K: Copy + Eq + std::hash::Hash>(
+    fired: &mut HashSet<(K, i32)>,
+    occurrence: K,
+    prayer_time: DateTime<Utc>,
     reminder: &ReminderConfig,
     now: DateTime<Utc>,
-) -> Option<i64> {
-    if !reminder.enabled {
-        return None;
+) -> (Vec<ReminderType>, Option<i64>) {
+    let mut due = Vec::new();
+    let mut next = None;
+    for (phase, offset) in reminder_offsets(reminder) {
+        let deadline = prayer_time + chrono::Duration::minutes(i64::from(offset));
+        if now < deadline {
+            next = next
+                .into_iter()
+                .chain([(deadline - now).num_seconds()])
+                .min();
+        } else if phase.is_due(now, deadline, prayer_time) && fired.insert((occurrence, offset)) {
+            due.push(phase);
+        }
     }
-    let diff_secs = info.time_utc.signed_duration_since(now).num_seconds();
-    [
-        Some(diff_secs),
-        (reminder.before_enabled && reminder.minutes_before > 0)
-            .then_some(diff_secs - i64::from(reminder.minutes_before) * 60),
-        (reminder.after_enabled && reminder.minutes_after > 0)
-            .then_some(diff_secs + i64::from(reminder.minutes_after) * 60),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|s| *s >= 0)
-    .min()
+    (due, next)
 }
 
 fn format_next_prayer_tooltip(next_prayer: &str, minutes_to_next: Option<i32>) -> String {
@@ -555,9 +463,45 @@ fn format_next_prayer_tooltip(next_prayer: &str, minutes_to_next: Option<i32>) -
 
 #[cfg(test)]
 mod tests {
-    use super::{due_now, format_next_prayer_tooltip, PrayerSchedule};
+    use super::{due_reminders, format_next_prayer_tooltip, PrayerSchedule};
     use chrono::{DateTime, Utc};
     use nano_pray_core::{config::AppConfig, prayer::Prayer};
+    use nano_pray_core::{config::ReminderConfig, reminder::ReminderType};
+    use std::collections::HashSet;
+
+    #[test]
+    fn external_settings_reload_rebuilds_qiyam_for_the_same_civil_day() {
+        use std::fs;
+        let tag = Utc::now().timestamp_nanos_opt().unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("nanoprayer-scheduler-{}-{tag}", std::process::id()));
+        let path = directory.join("config.toml");
+        AppConfig::load_at(&path).unwrap(); // Create a real isolated settings file.
+        let mut revision = None;
+        let initial = super::read_changed_config(&path, &mut revision)
+            .unwrap()
+            .unwrap();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        assert!(PrayerSchedule::new(&initial, date).qiyam.is_empty());
+        assert!(super::read_changed_config(&path, &mut revision)
+            .unwrap()
+            .is_none());
+        let saved = fs::read_to_string(&path).unwrap();
+        let (head, qiyam) = saved.split_once("[reminders.qiyam]").unwrap();
+        let edited = format!(
+            "{head}[reminders.qiyam]{}",
+            qiyam.replacen("enabled = false", "enabled = true", 1)
+        );
+        assert_ne!(saved, edited);
+        fs::write(&path, edited).unwrap();
+        let updated = super::read_changed_config(&path, &mut revision)
+            .unwrap()
+            .unwrap();
+        assert!(!PrayerSchedule::new(&updated, date).qiyam.is_empty());
+        fs::remove_file(path.with_extension("lock")).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn cached_previous_date_covers_isha_after_midnight() {
@@ -583,19 +527,80 @@ mod tests {
             .get_time(Prayer::Isha)
             .unwrap();
         assert_eq!(late_isha.time_utc, now + chrono::Duration::minutes(5));
-        assert!(due_now(
-            (late_isha.time_utc - (now + chrono::Duration::minutes(5))).num_seconds()
-        ));
+        let prayer_time = late_isha.time_utc;
+        let occurrence = (yesterday, Prayer::Isha);
+        let reminder = config.reminder_for("isha");
+        assert_eq!(
+            due_reminders(
+                &mut HashSet::new(),
+                occurrence,
+                prayer_time,
+                &reminder,
+                prayer_time
+            )
+            .0,
+            vec![ReminderType::OnTime]
+        );
     }
 
     #[test]
-    fn after_reminder_waits_for_its_delay() {
-        let delay = 15 * 60;
-        assert!(!due_now(-1 + delay));
-        assert!(!due_now(-899 + delay));
-        assert!(due_now(-900 + delay));
-        assert!(due_now(-930 + delay));
-        assert!(!due_now(-990 + delay));
+    fn saved_phase_times_apply_once_without_rearming_other_phases() {
+        use chrono::Duration;
+        let start = "2026-12-01T23:57:00Z".parse::<DateTime<Utc>>().unwrap();
+        let occurrence = (start.date_naive(), Prayer::Isha);
+        let mut fired = HashSet::new();
+        let mut reminder = ReminderConfig {
+            minutes_before: 15,
+            after_enabled: true,
+            minutes_after: 10,
+            ..Default::default()
+        };
+        let mut check =
+            |at, cfg: &ReminderConfig| due_reminders(&mut fired, occurrence, start, cfg, at).0;
+
+        let before = start - Duration::minutes(15);
+        assert!(check(before - Duration::milliseconds(1), &reminder).is_empty());
+        assert_eq!(check(before, &reminder), vec![ReminderType::Before]);
+        reminder.volume = 0.1;
+        assert!(check(before + Duration::seconds(1), &reminder).is_empty());
+        reminder.minutes_before = 5;
+        assert_eq!(
+            check(start - Duration::minutes(5), &reminder),
+            vec![ReminderType::Before]
+        );
+        assert_eq!(check(start, &reminder), vec![ReminderType::OnTime]);
+
+        reminder.after_enabled = false;
+        assert!(check(start + Duration::seconds(10), &reminder).is_empty());
+        let after = start + Duration::minutes(10);
+        assert!(check(after, &reminder).is_empty());
+        reminder.after_enabled = true;
+        assert!(check(after - Duration::milliseconds(1), &reminder).is_empty());
+        assert_eq!(check(after, &reminder), vec![ReminderType::After]);
+        assert!(check(after + Duration::seconds(89), &reminder).is_empty());
+    }
+
+    #[test]
+    fn resume_skips_expired_phases_and_never_delivers_before_after_prayer_starts() {
+        use chrono::Duration;
+        let start = Utc::now();
+        let mut reminder = ReminderConfig {
+            minutes_before: 15,
+            after_enabled: true,
+            minutes_after: 10,
+            ..Default::default()
+        };
+        let check = |at, cfg: &ReminderConfig| {
+            due_reminders(&mut HashSet::new(), start.date_naive(), start, cfg, at).0
+        };
+        assert!(check(start - Duration::minutes(5), &reminder).is_empty());
+        assert!(check(
+            start + Duration::minutes(10) + Duration::seconds(90),
+            &reminder
+        )
+        .is_empty());
+        reminder.minutes_before = 1;
+        assert_eq!(check(start, &reminder), vec![ReminderType::OnTime]);
     }
 
     #[test]

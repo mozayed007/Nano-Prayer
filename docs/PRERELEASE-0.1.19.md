@@ -1,5 +1,7 @@
 # NanoPrayer v0.1.19 prerelease
 
+For later Windows downloads and fixes, see the [release history](RELEASE-HISTORY.md).
+
 ## Draft release notes
 
 Windows x64 prerelease with five-minute prayer repeats, a redesigned standalone alert, and a clearer location control.

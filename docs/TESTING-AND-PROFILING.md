@@ -15,7 +15,7 @@ cargo test --workspace --locked
 bun run tauri:build --ci --no-sign -- --locked
 ```
 
-The local smoke build produces `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/`. It omits updater signatures. See the [v0.1.19 prerelease notes](PRERELEASE-0.1.19.md) and the [release history](RELEASE-HISTORY.md).
+The local smoke build produces `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/`. It omits updater signatures. See the [v0.1.20 prerelease notes](PRERELEASE-0.1.20.md) and the [release history](RELEASE-HISTORY.md).
 
 ## Desktop end-to-end
 
@@ -31,6 +31,8 @@ Use a disposable Windows account or VM for package tests. An executable launched
 | Agenda | Add Gregorian and Hijri events and alarms. Edit, toggle, and remove entries. Exercise one-time, daily, weekly, and yearly schedules. Check the Suhoor and daily reading presets, WAV/MP3 preview and delivery, silent mode, and persistence after restart. Test a missing custom file and document the observed fallback behavior. |
 | Qiyam | Verify the last-third start and Fajr end, including across midnight and DST. Check the manual start offset. Confirm Qiyam reminders are off by default and verify timing after you enable them. |
 | Notifications and audio | Trigger before, on-time, and after reminders through the native scheduler. Test notification on/off, mute, quiet hours, built-in and custom sounds, audible output, and one delivery per occurrence. Trigger an Agenda alarm with the main window hidden and after restarting during its grace window. Agenda uses a Windows notification. |
+| Save and restart | Set master volume to 50%, Asr to 40%, Before Prayer to 7 minutes, and After Prayer to 3 minutes. Save, quit, and reopen. Verify both sliders, switches, and offsets. Change the theme while the form is open and verify both changes survive Save. |
+| Prayer sound selection | Give Asr a legacy path to the bundled Fajr recording. Verify the standard Adhan after reload and the Fajr Adhan at Fajr. Check that a separately chosen recording survives. Compare preview and scheduled gain at 20%, then at zero on each slider. |
 | Standalone prayer alert | Trigger a scheduled alert with the app in the tray and another application in front. Verify the popup stays above windowed and borderless apps without taking input focus on show or click. In exclusive fullscreen, check the other display or Windows notification. Compare the native and in-app cards in light and dark themes, and check that the app still has a single WebView. |
 | Prayer alert repeats | Choose Remind in 5 min on an on-time alert. Verify the configured After Prayer alert for that occurrence is replaced, the repeat arrives five minutes after each click, and the sixth repeat offers I Prayed and Dismiss. Check that both actions end the chain and that the next occurrence uses the saved settings. |
 | Window lifecycle | Verify title-bar minimize and restore, close to tray, tray Show and Quit, hidden startup, and exit with close to tray disabled. The clock should pause when hidden and refresh on restore. |

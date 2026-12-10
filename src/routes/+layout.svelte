@@ -69,15 +69,13 @@
   async function cycleTheme() {
     if (themeSaving) return;
     const next = themeOrder[(themeOrder.indexOf($theme) + 1) % themeOrder.length];
-    const previous = $theme;
-    theme.set(next);
     themeSaving = true;
     try {
       const cfg = await invoke<AppConfig>("get_config");
-      cfg.appearance.theme = next;
-      await invoke("save_config", { config: cfg });
+      const config = { ...cfg, appearance: { ...cfg.appearance, theme: next } };
+      const saved = await invoke<AppConfig>("save_config", { config, baseline: cfg });
+      theme.set(saved.appearance.theme);
     } catch (e) {
-      theme.set(previous);
       console.error("Failed to persist theme:", e);
     } finally {
       themeSaving = false;

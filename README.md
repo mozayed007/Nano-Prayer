@@ -12,7 +12,7 @@
 [![Built with Rust](https://img.shields.io/badge/Backend-Rust-orange.svg)](https://www.rust-lang.org)
 [![Status: Pre-release](https://img.shields.io/badge/Status-Pre--release-orange.svg)](https://github.com/mozayed007/Nano-Prayer/releases)
 
-NanoPrayer is a Windows app for local prayer times and reminders, built with Rust, Tauri, and Svelte. Get the installer or portable executable from [GitHub Releases](https://github.com/mozayed007/Nano-Prayer/releases). See the [v0.1.19 prerelease notes](docs/PRERELEASE-0.1.19.md) for five-minute repeats and Windows popup verification.
+NanoPrayer is a Windows app for local prayer times and reminders, built with Rust, Tauri, and Svelte. Get the installer or portable executable from [GitHub Releases](https://github.com/mozayed007/Nano-Prayer/releases). Version 0.1.20 fixes saved reminders, playback volume, and the Fajr recording selected by older profiles. [Prerelease notes](docs/PRERELEASE-0.1.20.md)
 
 ---
 
@@ -23,7 +23,9 @@ NanoPrayer is a Windows app for local prayer times and reminders, built with Rus
 - **Agenda** supports events and recurring alarms anchored to either calendar. Use the Suhoor preset for a reminder before Fajr or the daily reading preset for a Quran reading routine (wird). Choose silent, bundled, or custom WAV/MP3 audio.
 - **Location** supports city search and a one-click Windows location lookup. The active location's timezone applies daylight saving automatically. Calculation method, Asr madhab, and manual offsets are configurable.
 - **Appearance** includes light, dark, and system themes, accent presets, a custom accent, and an optional two-color gradient. The searchable language picker offers 30 choices. Arabic, Persian, and Urdu mirror the layout. Some detailed screens and native notifications remain in English.
-- **Reminders** continue when NanoPrayer is minimized or in the tray. Windows prayer reminders open a small native pop-up without taking focus. Fullscreen and borderless fullscreen use a Windows notification instead. About links to available releases. Prayer completion history appears in Statistics.
+- **Reminders** continue when NanoPrayer is minimized or in the tray. Windows prayer reminders open a small native pop-up without taking focus. The popup can appear over borderless games. When Windows reports exclusive fullscreen, NanoPrayer uses another display if available or sends a Windows notification. About links to available releases. Prayer completion history appears in Statistics.
+- **Prayer audio** uses master volume multiplied by prayer volume for previews and scheduled playback. At 50% master and 40% prayer volume, playback uses 20%. Fajr has its own bundled Adhan. Before and After Prayer use the reminder alarm.
+- **Before and After Prayer** have separate switches, offsets, and sound options. Set the offset in minutes and choose **Save**. **Remind in 5 min** on an on-time alert replaces After Prayer for that occurrence only.
 - **Automation** uses the JSON CLI and MCP server. See the [AX guide](docs/AX.md) for the supported tools.
 
 ---
@@ -156,12 +158,12 @@ bun run tauri:dev
 
 ## 📖 Documentation
 
-- 📋 Release history: [`CHANGELOG.md`](CHANGELOG.md)
+- 📋 Historical changelog: [`CHANGELOG.md`](CHANGELOG.md)
 - ⚙️ Desktop app config: [`src-tauri/tauri.conf.json`](src-tauri/tauri.conf.json)
 - 🚀 Release automation: [`.github/workflows/release.yml`](.github/workflows/release.yml)
 - Windows UI, package, and gaming checks: [Testing and profiling](docs/TESTING-AND-PROFILING.md)
 - Visual design and measured WebView results: [Design and performance review](docs/DESIGN-AND-PERFORMANCE.md)
-- Current prerelease: [v0.1.19 notes](docs/PRERELEASE-0.1.19.md)
+- Current prerelease: [v0.1.20 notes](docs/PRERELEASE-0.1.20.md)
 - Patch notes for previous releases: [Release history](docs/RELEASE-HISTORY.md)
 - Timing, calendar, and desktop follow-up: [Rust desktop plan](docs/RUST-DESKTOP-PLAN.md)
 

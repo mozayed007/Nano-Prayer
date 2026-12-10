@@ -45,7 +45,6 @@ pub fn run() {
             city_db: Mutex::new(nano_pray_core::location::CityDatabase::new()),
             prayer_log: Mutex::new(PrayerLog::default()),
             alerts: Mutex::default(),
-            muted: Mutex::new(false),
             scheduler_wakeup: std::sync::Arc::new(Notify::new()),
         })
         .manage(AudioState(std::sync::Arc::new(audio::AudioPlayer::new())))
@@ -63,9 +62,6 @@ pub fn run() {
                     if let Ok(mut config_guard) = state.config.lock() {
                         *config_guard = loaded_config.clone();
                         tracing::info!("Configuration loaded successfully");
-                    }
-                    if let Ok(mut muted_guard) = state.muted.lock() {
-                        *muted_guard = loaded_config.advanced.muted;
                     }
                     Some(loaded_config)
                 }
@@ -106,23 +102,17 @@ pub fn run() {
                         }
                         "mute" => {
                             let state = app.state::<AppState>();
-                            if let Ok(mut muted) = state.muted.lock() {
-                                *muted = !*muted;
-                                let new_muted = *muted;
-                                let _ = mute_menu_item.set_checked(new_muted);
-                                tracing::info!("Reminders muted: {}", new_muted);
-                                if let Ok(mut config) = state.config.lock() {
-                                    config.advanced.muted = new_muted;
-                                    if let Err(e) = config.save() {
-                                        tracing::warn!(
-                                            "Failed to save config after mute toggle: {}",
-                                            e
-                                        );
+                            if let Ok(mut current) = state.config.lock() {
+                                let mut config = current.clone();
+                                config.advanced.muted = !current.advanced.muted;
+                                match config.save_edits(&current) {
+                                    Ok(saved) => {
+                                        *current = saved;
+                                        state.scheduler_wakeup.notify_one();
                                     }
+                                    Err(error) => tracing::warn!("Failed to save mute setting: {error}"),
                                 }
-                                state.scheduler_wakeup.notify_one();
-                            } else {
-                                tracing::warn!("Failed to update muted state after tray toggle");
+                                let _ = mute_menu_item.set_checked(current.advanced.muted);
                             };
                         }
                         _ => {}
@@ -260,6 +250,7 @@ pub fn run() {
             commands::align_hijri_for_location,
             commands::send_notification,
             commands::play_adhan,
+            commands::resolve_adhan_file,
             commands::play_reminder_sound,
             commands::stop_audio,
             commands::dismiss_alert,

@@ -18,9 +18,11 @@ cargo run -p nano-pray-cli -- qibla --lat 30.0444 --lng 31.2357
 cargo run -p nano-pray-cli -- cities search Cairo
 cargo run -p nano-pray-cli -- config get
 cargo run -p nano-pray-cli -- reminders mute
-cargo run -p nano-pray-cli -- reminders set --prayer fajr --minutes-before 20
+cargo run -p nano-pray-cli -- reminders set --prayer fajr --before-enabled true --minutes-before 20
 cargo run -p nano-pray-cli -- log complete Maghrib
 ```
+
+For example, `reminders set --prayer asr --after-enabled true --minutes-after 5 --play-sound-after true` enables a five-minute alarm. To disable that stage and keep its delay, pass `--after-enabled false`. Both surfaces accept `qiyam` as a reminder name. The per-prayer `volume` is a fraction of the desktop master volume.
 
 All CLI commands return JSON and write errors as JSON with `ok: false`.
 
@@ -60,9 +62,9 @@ cargo run -p nano-pray-mcp
 ## Build And Cleanup
 
 ```powershell
-npm run build
+bun run build
 cargo test --workspace --locked
-npm run prune:target -- -DryRun
+bun run prune:target -DryRun
 ```
 
 `scripts/prune-target.ps1` only prunes known generated entries inside the workspace `target` folder.

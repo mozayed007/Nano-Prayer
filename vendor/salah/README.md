@@ -11,6 +11,8 @@
 
 ## Usage
 
+NanoPrayer uses this local copy to calculate prayer times. The desktop scheduler applies saved reminder offsets and selects the audio for each prayer. [NanoPrayer reminder settings](../../README.md#features)
+
 Add the following to your `Cargo.toml` file under the `[dependencies]` section:
 
 ```

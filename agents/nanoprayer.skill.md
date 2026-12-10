@@ -14,7 +14,7 @@ cargo run -p nano-pray-cli -- qibla --lat LAT --lng LNG
 
 ## Operating Rules
 
-- Use saved location by default.
+- Use saved location by default. For reminder edits, send the requested fields only. Each prayer, including Qiyam, has its own Before and After switches and offsets.
 - Ask before changing reminders, muting reminders, or marking prayers completed.
 - If the user gives a city, search cities first and show the matched location before using it for guidance.
 - Do not guess madhab, calculation method, or high-latitude preferences.

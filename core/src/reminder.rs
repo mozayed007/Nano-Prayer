@@ -14,6 +14,46 @@ pub enum ReminderType {
     After,
 }
 
+impl ReminderType {
+    /// The desktop poller can catch up briefly, but a before alert must precede prayer.
+    pub fn is_due(
+        self,
+        now: DateTime<chrono::Utc>,
+        deadline: DateTime<chrono::Utc>,
+        prayer_time: DateTime<chrono::Utc>,
+    ) -> bool {
+        now >= deadline
+            && now - deadline < Duration::seconds(90)
+            && (self != Self::Before || now < prayer_time)
+    }
+}
+
+/// Enabled reminder phases and their signed offsets from the prayer, in minutes.
+pub fn reminder_offsets(config: &ReminderConfig) -> impl Iterator<Item = (ReminderType, i32)> + '_ {
+    let before = config.before_enabled && config.minutes_before > 0;
+    let after = config.after_enabled && config.minutes_after > 0;
+    [
+        (
+            ReminderType::Before,
+            config.minutes_before.saturating_neg(),
+            before,
+            config.play_sound_before,
+        ),
+        (ReminderType::OnTime, 0, true, config.play_adhan),
+        (
+            ReminderType::After,
+            config.minutes_after,
+            after,
+            config.play_sound_after,
+        ),
+    ]
+    .into_iter()
+    .filter(move |(_, _, enabled, sound)| {
+        config.enabled && *enabled && (*sound || config.show_notification)
+    })
+    .map(|(phase, offset, _, _)| (phase, offset))
+}
+
 /// A scheduled reminder
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Reminder {
@@ -54,7 +94,12 @@ impl Reminder {
     }
 
     pub fn should_trigger(&self, now: DateTime<Local>) -> bool {
-        !self.triggered && now >= self.scheduled_time
+        let deadline = self.scheduled_time.to_utc();
+        let prayer_time = deadline - Duration::minutes(i64::from(self.minutes_offset));
+        !self.triggered
+            && self
+                .reminder_type
+                .is_due(now.to_utc(), deadline, prayer_time)
     }
 }
 
@@ -97,34 +142,25 @@ impl ReminderScheduler {
         prayer_times: &PrayerTimes,
         config: &std::collections::HashMap<String, ReminderConfig>,
     ) {
-        self.reminders.clear();
+        let previous = std::mem::take(&mut self.reminders);
 
         let default_config = ReminderConfig::default();
 
         for prayer_info in &prayer_times.prayers {
-            if prayer_info.prayer == Prayer::Sunrise {
-                continue;
-            }
-
             let prayer_name = prayer_info.prayer.name().to_lowercase();
             let prayer_config = config.get(&prayer_name).unwrap_or(&default_config);
 
-            if !prayer_config.enabled {
-                continue;
-            }
-
             let prayer_time = prayer_info.time_utc.with_timezone(&Local);
-            if prayer_config.minutes_before > 0 {
-                self.reminders.push(Reminder::before(
-                    prayer_info.prayer,
-                    prayer_time,
-                    prayer_config.minutes_before,
-                ));
-            }
-
-            if prayer_config.play_adhan || prayer_config.show_notification {
-                self.reminders
-                    .push(Reminder::on_time(prayer_info.prayer, prayer_time));
+            for (phase, offset) in reminder_offsets(prayer_config) {
+                let deadline = prayer_time + Duration::minutes(i64::from(offset));
+                let mut reminder = Reminder::new(prayer_info.prayer, phase, deadline, offset);
+                reminder.triggered = previous.iter().any(|old| {
+                    old.triggered
+                        && old.prayer == reminder.prayer
+                        && old.scheduled_time == deadline
+                        && old.minutes_offset == offset
+                });
+                self.reminders.push(reminder);
             }
         }
 
@@ -235,6 +271,47 @@ mod tests {
         let time = Local::now() + Duration::hours(2);
         let reminder = Reminder::before(Prayer::Fajr, time, 15);
         assert_eq!(reminder.prayer, Prayer::Fajr);
+    }
+
+    #[test]
+    fn day_schedule_uses_saved_switches_offsets_and_sound_only_alerts() {
+        use crate::prayer::PrayerCalculator;
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let mut day = PrayerCalculator::default()
+            .calculate(date, 21.4, 39.8, None)
+            .unwrap();
+        day.prayers.retain(|info| info.prayer == Prayer::Sunrise);
+        let start = day.get_time(Prayer::Sunrise).unwrap().time_utc;
+        let mut config = std::collections::HashMap::from([(
+            "sunrise".to_owned(),
+            ReminderConfig {
+                before_enabled: false,
+                minutes_before: 15,
+                play_adhan: false,
+                show_notification: false,
+                after_enabled: true,
+                minutes_after: 12,
+                play_sound_after: true,
+                ..Default::default()
+            },
+        )]);
+        let mut scheduler = ReminderScheduler::new();
+        scheduler.schedule_for_day(&day, &config);
+        let [after] = scheduler.reminders.as_mut_slice() else {
+            panic!("expected only the after alert")
+        };
+        let deadline = (start + Duration::minutes(12)).with_timezone(&Local);
+        assert_eq!(after.scheduled_time, deadline);
+        assert_eq!(after.reminder_type, ReminderType::After);
+        assert!(!after.should_trigger(deadline - Duration::milliseconds(1)));
+        assert!(after.should_trigger(deadline));
+        assert!(!after.should_trigger(deadline + Duration::seconds(90)));
+        after.triggered = true;
+        scheduler.schedule_for_day(&day, &config);
+        assert!(!scheduler.reminders[0].should_trigger(deadline));
+        config.get_mut("sunrise").unwrap().minutes_after = 0;
+        scheduler.schedule_for_day(&day, &config);
+        assert!(scheduler.reminders.is_empty());
     }
 
     #[test]

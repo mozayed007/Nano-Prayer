@@ -1,10 +1,10 @@
 # NanoPrayer Rust desktop plan
 
-Use the Rust scheduler as the source for prayer times, Qiyam, custom alarms, and alert delivery. The [v0.1.7 runbook](PRERELEASE-0.1.7.md) tracks package and release decisions. The [Windows testing guide](TESTING-AND-PROFILING.md) defines the required game captures.
+Use the Rust scheduler as the source for prayer times, Qiyam, custom alarms, and alert delivery. The [release history](RELEASE-HISTORY.md) links the versioned package notes. The [Windows testing guide](TESTING-AND-PROFILING.md) defines the required game captures.
 
 ## Windows background behavior
 
-The main renderer pauses Today updates when hidden, minimizes compositor work through WebView2 visibility controls, and refreshes on restore. The scheduler runs independently of the renderer. Native reminders use a system notification and update the existing UI without creating an alert window. The audio worker opens an output stream when playback starts and releases it after Stop or completion. Windows controls toast visibility during fullscreen play. [Window lifecycle](../src-tauri/src/gpu_idle.rs) · [Native scheduler](../src-tauri/src/scheduler.rs) · [Audio worker](../src-tauri/src/audio.rs)
+The main renderer pauses Today updates when hidden, minimizes compositor work through WebView2 visibility controls, and refreshes on restore. The scheduler runs independently of the renderer. The scheduler sends prayer reminders to the existing UI and can display a native popup without creating a second WebView. The audio worker opens an output stream when playback starts and releases it after Stop or completion. Windows controls toast visibility during fullscreen play. [Window lifecycle](../src-tauri/src/gpu_idle.rs) · [Native scheduler](../src-tauri/src/scheduler.rs) · [Audio worker](../src-tauri/src/audio.rs)
 
 **Verified on an earlier build.** The WebView and audio comparison measured local UI readiness and output stream lifetime. The end-to-end source smoke exercised minimize, restore, tray, and alert delivery without a second WebView. [Design and performance review](DESIGN-AND-PERFORMANCE.md)
 
@@ -16,6 +16,8 @@ The main renderer pauses Today updates when hidden, minimizes compositor work th
 - Use the actual next day's Fajr for the overnight countdown and Qiyam end. Compute the default Qiyam start using the last third of the interval from sunset to Fajr. The user can adjust the start. Enable Qiyam notifications explicitly. [Prayer calculator](../core/src/prayer.rs) · [Sahih al-Bukhari 1145](https://sunnah.com/bukhari:1145) · [Sahih Muslim 749b](https://sunnah.com/muslim:749b)
 - Return an unavailable result when the prayer engine cannot calculate a schedule at the requested location and date. The original failures included Oslo on June 1, 2026, Tromsø on June 21, and Boston on September 28 with Egyptian or Kuwait settings. Test ordinary reference schedules and all prior failure cases on the exact build. [Regression fixtures](TESTING-AND-PROFILING.md#known-regression-fixtures)
 - Keep the established CLI and MCP response shapes for Qibla direction and prayer automation. [AX interfaces](AX.md)
+
+Before and After Prayer have independent saved offsets. The scheduler tracks delivered deadlines. Previews and scheduled prayer sounds apply master volume to the selected prayer volume. [Reminder verification](TESTING-AND-PROFILING.md#desktop-end-to-end)
 
 ## Calendar and Agenda
 

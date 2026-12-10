@@ -118,9 +118,9 @@ fn call_tool(params: Value) -> Result<Value, String> {
         }
         "update_reminder_settings" => {
             let prayer = req_string(&args, "prayer")?;
-            let mut reminder = config.reminder_for(&prayer.to_lowercase());
-            merge_reminder(&args, &mut reminder)?;
-            to_value(agent::update_reminder(&prayer, reminder))?
+            to_value(agent::edit_reminder(&prayer, |reminder| {
+                merge_reminder(&args, reminder).map_err(nano_pray_core::Error::Config)
+            }))?
         }
         "mark_prayer_completed" => {
             let prayer = req_string(&args, "prayer")?;
@@ -282,6 +282,8 @@ fn tools() -> Vec<Value> {
                     "after_enabled": { "type": "boolean" },
                     "minutes_after": { "type": "integer" },
                     "play_adhan": { "type": "boolean" },
+                    "play_sound_before": { "type": "boolean" },
+                    "play_sound_after": { "type": "boolean" },
                     "show_notification": { "type": "boolean" },
                     "volume": { "type": "number", "minimum": 0, "maximum": 1 }
                 }
@@ -347,6 +349,12 @@ fn merge_reminder(args: &Value, reminder: &mut ReminderConfig) -> Result<(), Str
     }
     if let Some(value) = opt_bool(args, "play_adhan")? {
         reminder.play_adhan = value;
+    }
+    if let Some(value) = opt_bool(args, "play_sound_before")? {
+        reminder.play_sound_before = value;
+    }
+    if let Some(value) = opt_bool(args, "play_sound_after")? {
+        reminder.play_sound_after = value;
     }
     if let Some(value) = opt_bool(args, "show_notification")? {
         reminder.show_notification = value;

@@ -238,9 +238,10 @@ pub fn hijri_date_for_config(config: &AppConfig, offset_override: Option<i32>) -
 }
 
 pub fn set_muted(muted: bool) -> Result<AgentMutation> {
-    let mut config = AppConfig::load().unwrap_or_default();
+    let baseline = AppConfig::load()?;
+    let mut config = baseline.clone();
     config.advanced.muted = muted;
-    config.save()?;
+    config.save_edits(&baseline)?;
     Ok(AgentMutation {
         ok: true,
         message: if muted {
@@ -252,14 +253,47 @@ pub fn set_muted(muted: bool) -> Result<AgentMutation> {
 }
 
 pub fn update_reminder(prayer_name: &str, reminder: ReminderConfig) -> Result<AgentMutation> {
-    let prayer = Prayer::parse(prayer_name)
-        .ok_or_else(|| Error::ReminderScheduling(format!("Invalid prayer: {prayer_name}")))?;
-    let mut config = AppConfig::load().unwrap_or_default();
-    config.set_reminder(&prayer.name().to_lowercase(), reminder);
-    config.save()?;
+    edit_reminder(prayer_name, |current| {
+        *current = reminder;
+        Ok(())
+    })
+}
+
+pub fn reminder_key(name: &str) -> Result<String> {
+    if name.trim().eq_ignore_ascii_case("qiyam") {
+        return Ok("qiyam".into());
+    }
+    Prayer::parse(name)
+        .map(|prayer| prayer.name().to_lowercase())
+        .ok_or_else(|| Error::ReminderScheduling(format!("Invalid prayer: {name}")))
+}
+
+pub fn edit_reminder(
+    prayer_name: &str,
+    edit: impl FnOnce(&mut ReminderConfig) -> Result<()>,
+) -> Result<AgentMutation> {
+    let key = reminder_key(prayer_name)?;
+    let baseline = AppConfig::load()?;
+    let mut reminder = baseline.reminder_for(&key);
+    edit(&mut reminder)?;
+    if !reminder.volume.is_finite() || reminder.minutes_before < 0 || reminder.minutes_after < 0 {
+        return Err(Error::Config(
+            "Reminder volume must be finite and offsets must be nonnegative".into(),
+        ));
+    }
+    if (reminder.before_enabled && reminder.minutes_before == 0)
+        || (reminder.after_enabled && reminder.minutes_after == 0)
+    {
+        return Err(Error::Config(
+            "Set a positive minute offset when enabling a before or after reminder".into(),
+        ));
+    }
+    let mut config = baseline.clone();
+    config.set_reminder(&key, reminder);
+    config.save_edits(&baseline)?;
     Ok(AgentMutation {
         ok: true,
-        message: format!("Updated {} reminder", prayer.name()),
+        message: format!("Updated {prayer_name} reminder"),
     })
 }
 
@@ -372,6 +406,13 @@ pub fn current_month(config: &AppConfig) -> Result<Vec<AgentPrayerTimes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reminder_edits_use_the_stored_key_for_aliases_and_qiyam() {
+        assert_eq!(reminder_key("Zuhr").unwrap(), "dhuhr");
+        assert_eq!(reminder_key(" Qiyam ").unwrap(), "qiyam");
+        assert!(reminder_key("unknown").is_err());
+    }
 
     #[test]
     fn prayer_times_for_makkah_returns_six_entries() {

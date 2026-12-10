@@ -58,7 +58,7 @@ pub async fn detect_location(app: tauri::AppHandle) -> Result<AppConfig, String>
             updated.set_current_location(updated.locations.len() - 1);
         }
 
-        updated.save().map_err(|e| e.to_string())?;
+        let updated = updated.save_edits(&current).map_err(|e| e.to_string())?;
         *current = updated.clone();
         drop(current);
         state.scheduler_wakeup.notify_one();

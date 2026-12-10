@@ -2,6 +2,8 @@
 
 Reviewed on November 27, 2026. The measurements below compare two earlier Windows Tauri builds with v0.1.6 package metadata. The [v0.1.7 runbook](PRERELEASE-0.1.7.md) tracks the expanded candidate.
 
+For the saved settings and prayer sound changes in v0.1.20, see the [prerelease notes](PRERELEASE-0.1.20.md). The timings below belong to the earlier builds.
+
 ## Design
 
 Today presents the next prayer and daily timetable in one view. The countdown sits beside a small, original pierced-stone illustration inspired by octagonal and eight-point geometry in Islamic architectural screens. The decorative illustration has empty alternative text. v0.1.7 extends the same visual system to the Calendar and Agenda and places the moon phase beside the dates. [The Met on geometric decoration](https://www.metmuseum.org/essays/geometric-patterns-in-islamic-art) · [The Met's sandstone screen](https://www.metmuseum.org/de/learn/educators/curriculum-resources/art-of-the-islamic-world/unit-three/featured-works-of-art/image-15)
