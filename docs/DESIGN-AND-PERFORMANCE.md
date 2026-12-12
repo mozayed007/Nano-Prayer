@@ -2,7 +2,7 @@
 
 ## Live sky and preview
 
-In the [v0.1.21 candidate](PRERELEASE-0.1.21.md), **Today** keeps the current and next prayer visible in the timetable while the other panel switches between the live countdown and **Explore sky**. Each prayer row links to its reminder editor. The sky uses its own colors so dawn and dusk remain distinct in light and dark themes.
+In the [v0.1.21 prerelease](PRERELEASE-0.1.21.md), **Today** keeps the current and next prayer visible in the timetable while the other panel switches between the live countdown and **Explore sky**. Each prayer row links to its reminder editor. The sky uses its own colors so dawn and dusk remain distinct in light and dark themes.
 
 ![Eight views of the Cairo skyline on December 23, 2026, from dawn to night](images/cairo-sky.png)
 

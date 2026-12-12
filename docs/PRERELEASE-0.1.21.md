@@ -1,4 +1,6 @@
-# NanoPrayer v0.1.21 prerelease candidate
+# NanoPrayer v0.1.21 prerelease
+
+[Published December 12, 2026](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.21) · [Windows build](https://github.com/mozayed007/Nano-Prayer/actions/runs/48969314550) · [Checksums](https://github.com/mozayed007/Nano-Prayer/releases/download/v0.1.21/SHA256SUMS.txt)
 
 ## Draft release notes
 
@@ -33,7 +35,11 @@ The [tag workflow](../.github/workflows/release.yml) copies only the **Draft rel
 - **Verified:** The local unsigned x64 installer and portable executable report version `0.1.21` and match their entries in the local `SHA256SUMS.txt`. The NSIS archive passed its integrity test. Its extracted application differs from the portable executable only in the three-byte Tauri bundle marker (`NSS` versus `UNK`).
 - **Not run:** Installation, upgrade from v0.1.20, standalone portable launch in a clean account, physical speaker checks, the four-hour resource soak, and game frame-time captures on this package.
 
-### Before publication
+### GitHub package verification
+
+**Verified:** The [release workflow](https://github.com/mozayed007/Nano-Prayer/actions/runs/48969314550) built commit `19d9ec885aa5c60aaf6eadaf4220e77c5b2f1e85`. All five downloaded files matched GitHub's SHA-256 digests. Both executable hashes matched the public checksum file. The installer passed its integrity test. The extracted app and portable executable were x64 and differed only in the Tauri bundle marker. The ZIP and tar.gz each contained all 189 files from the tagged commit, with Windows line endings in 125 files.
+
+### Publication procedure
 
 1. Follow the [Windows test guide](TESTING-AND-PROFILING.md) for the remaining package, audio, and performance checks. Record results against the exact executable hashes.
 2. Review the candidate diff and confirm the version in the Rust workspace, desktop crate, Tauri configuration, and JavaScript package. Check that the sky components, license, tests, and documentation images are included.

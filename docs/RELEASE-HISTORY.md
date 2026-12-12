@@ -2,13 +2,15 @@
 
 The public release links below identify historical downloads.
 
-## v0.1.21 candidate
+## v0.1.21 prerelease
 
 - **Today** follows the active city's sky. Preview the local day with the slider or jump to a solar event while the timetable stays live.
 - Open reminder settings from a timetable row. Check the combined playback level and preview the sound. Scheduled alerts take priority.
 - The countdown rounds up to the displayed minute. Before Fajr, the timetable no longer marks the coming evening's Isha as current. Removing an earlier saved city keeps the selected city active.
 
-[Candidate notes and verification](PRERELEASE-0.1.21.md) · [Sky preview](../README.md#explore-the-sky-in-v0121)
+Published December 12, 2026 from commit `19d9ec8`. All five GitHub asset digests matched the downloaded files. The installer and portable app report version `0.1.21`. Both source archives identify the tagged commit.
+
+[Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.21) · [Windows build](https://github.com/mozayed007/Nano-Prayer/actions/runs/48969314550) · [Release notes and checks](PRERELEASE-0.1.21.md) · [Sky preview](../README.md#explore-the-sky-in-v0121)
 
 ## v0.1.20 prerelease
 

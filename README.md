@@ -14,7 +14,7 @@
 
 NanoPrayer shows local prayer times, the next prayer countdown, and a dual Hijri and Gregorian calendar on Windows. Reminders keep running when the window is in the tray.
 
-[Download a published Windows build](https://github.com/mozayed007/Nano-Prayer/releases) · [What's new in the v0.1.21 candidate](docs/PRERELEASE-0.1.21.md) · [Release history](docs/RELEASE-HISTORY.md)
+[Download v0.1.21 for Windows](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.21) · [What's new in v0.1.21](docs/PRERELEASE-0.1.21.md) · [Release history](docs/RELEASE-HISTORY.md)
 
 ## Explore the sky in v0.1.21
 
@@ -192,7 +192,7 @@ bun run tauri:dev
 - 🚀 Release automation: [`.github/workflows/release.yml`](.github/workflows/release.yml)
 - Windows UI, package, and gaming checks: [Testing and profiling](docs/TESTING-AND-PROFILING.md)
 - Visual design and measured WebView results: [Design and performance review](docs/DESIGN-AND-PERFORMANCE.md)
-- [v0.1.21 candidate notes and release checklist](docs/PRERELEASE-0.1.21.md)
+- [v0.1.21 prerelease notes and verification](docs/PRERELEASE-0.1.21.md)
 - [v0.1.20 reminder and playback fixes](docs/PRERELEASE-0.1.20.md)
 - Patch notes for previous releases: [Release history](docs/RELEASE-HISTORY.md)
 - Timing, calendar, and desktop follow-up: [Rust desktop plan](docs/RUST-DESKTOP-PLAN.md)
