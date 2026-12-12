@@ -32,6 +32,7 @@ jobs:
         with:
           bun-version: latest
       - run: bun install --frozen-lockfile
+      - run: bun run test:sky
       - name: Build Windows prerelease
         run: bun run tauri:build --ci --no-sign -- --locked -j 1
 

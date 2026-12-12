@@ -35,7 +35,8 @@
   let deleteError = $state("");
   let pendingDelete = $state<string | null>(null);
   let saved = $state(false);
-  let previewing = $state(false);
+  let previewing = $state<number | null>(null);
+  let previewSequence = 0;
   let previewBusy = $state(false);
   let disposed = false;
   let activeMonth: CalendarMonth | undefined;
@@ -222,7 +223,7 @@
 
   async function stopPreview() {
     if (!previewing) return;
-    previewing = false;
+    previewing = null;
     await invoke("stop_audio").catch(() => {});
   }
 
@@ -238,9 +239,15 @@
     try {
       const config = await invoke<AppConfig>("get_config");
       if (disposed) return;
-      await invoke("play_reminder_sound", { customPath, volume: config.audio.global_volume });
-      if (disposed) await invoke("stop_audio").catch(() => {});
-      else previewing = true;
+      const sequence = ++previewSequence;
+      previewing = sequence;
+      void invoke("play_reminder_sound", {
+        customPath, volume: config.audio.global_volume, waitForEnd: true,
+      }).catch((error) => {
+        if (previewing === sequence) formError = String(error);
+      }).finally(() => {
+        if (previewing === sequence) previewing = null;
+      });
     } catch (error) {
       if (!disposed) formError = String(error);
     } finally {

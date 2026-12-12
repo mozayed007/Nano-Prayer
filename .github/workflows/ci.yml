@@ -17,6 +17,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - run: bun run tsc --noEmit
+      - run: bun run test:sky
 
   check-tauri:
     runs-on: ubuntu-latest

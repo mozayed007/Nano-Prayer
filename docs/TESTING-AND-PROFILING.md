@@ -10,12 +10,27 @@ Run from the repository root in PowerShell with Bun, Rust MSVC, and WebView2 ava
 
 ```powershell
 bun install --frozen-lockfile
-bun run build
-cargo test --workspace --locked
+bun run check:all
 bun run tauri:build --ci --no-sign -- --locked
 ```
 
-The local smoke build produces `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/`. It omits updater signatures. See the [v0.1.20 prerelease notes](PRERELEASE-0.1.20.md) and the [release history](RELEASE-HISTORY.md).
+The `check:all` script builds the frontend, checks TypeScript, runs `bun run test:sky`, and tests the locked Rust workspace. The desktop command builds `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/` without updater signatures. See the [v0.1.21 checklist](PRERELEASE-0.1.21.md#release-checklist) and [release history](RELEASE-HISTORY.md).
+
+### Verify the Windows package
+
+1. Compare each downloaded executable with its own entry in the same release's `SHA256SUMS.txt`. A local build and a GitHub build can have different hashes.
+2. Test the NSIS archive with 7-Zip and extract `nano-pray-reminder.exe` to a separate directory. Check the product version on the setup executable, extracted application, and portable executable. Check that both application binaries target x64.
+3. Compare the two application binaries. With the locked Tauri build, the portable executable carries `__TAURI_BUNDLE_TYPE_VAR_UNK`. NSIS packaging changes the suffix to `NSS`. Compare the remaining bytes exactly and investigate any additional differences. Preserve the original files for checksum verification.
+
+### Sky fixtures
+
+Run `bun run test:sky` to check [these fixed dates](../tests/sky.test.mjs) without changing the Windows clock.
+
+| Location and date | Expected behavior |
+| --- | --- |
+| Cairo, December 23, 2026 | The local day starts at 22:00 UTC on December 22. Six shortcuts appear, including sunrise and sunset with the sun visible at the horizon. |
+| New York, March 8 and November 1, 2026 | The slider spans 1,380 and 1,500 minutes respectively. |
+| Tromsø, June 21, 2026 | The sun remains visible at midnight. The preview omits sunrise and sunset. |
 
 ## Desktop end-to-end
 
@@ -24,6 +39,10 @@ Use a disposable Windows account or VM for package tests. An executable launched
 | Check | Expected behavior |
 | --- | --- |
 | Fresh portable start | Today shows the active location, next prayer, all six times, a local Hijri date, an estimated moon phase, and a Qiyam window. Verify with the PC offline. |
+| Live sky and time | Verify a fresh sky after tray restore. Before Fajr, the coming evening's Isha row must stay unmarked. Compare the rounded countdown with the next prayer time and check the final minute. |
+| Explore sky | Select Cairo. Use the slider, arrow keys, Home, End, and each available shortcut. Check that the preview clock moves while the timetable stays live. Press Escape and verify focus returns to Explore sky. Repeat in Arabic at 800 × 600. |
+| Reminder editor | Open Asr from Today. With global volume at 50% and prayer volume at 40%, expect a 20% playback level. Save valid offsets, then disable a stage with an invalid pending offset and verify its last valid value after restart. Remove a city above the active city and check the selection. |
+| Preview priority | Start a long preview before a scheduled alert. Check that the alert takes over and preview controls leave it playing. Dismiss the alert and check a new preview. Exercise natural completion, a broken file, and Agenda preview. |
 | Window sizes and themes | Check 1200 × 800, the window's minimum size, and increased text/display scale. Verify light, dark, system, reduced motion, keyboard focus, readable times, and a theme-colored bottom edge. Set an accent and gradient and restart to verify persistence. |
 | Language and direction | Search by a native name or English name, select using the keyboard, save, and restart. Verify Spanish or another left-to-right language and Arabic, Persian, or Urdu in right-to-left mode. Check date and time formatting, the mirrored navigation rail, month arrows, and mixed English/RTL location names. |
 | Location and persistence | Exercise Windows location with permission allowed and denied. Verify a denied lookup preserves the active city. Select a city manually, save, return to Today, and restart. Include a city whose local date differs from the PC and verify its timezone, summer-time change, and clock format. |
@@ -36,7 +55,7 @@ Use a disposable Windows account or VM for package tests. An executable launched
 | Standalone prayer alert | Trigger a scheduled alert with the app in the tray and another application in front. Verify the popup stays above windowed and borderless apps without taking input focus on show or click. In exclusive fullscreen, check the other display or Windows notification. Compare the native and in-app cards in light and dark themes, and check that the app still has a single WebView. |
 | Prayer alert repeats | Choose Remind in 5 min on an on-time alert. Verify the configured After Prayer alert for that occurrence is replaced, the repeat arrives five minutes after each click, and the sixth repeat offers I Prayed and Dismiss. Check that both actions end the chain and that the next occurrence uses the saved settings. |
 | Window lifecycle | Verify title-bar minimize and restore, close to tray, tray Show and Quit, hidden startup, and exit with close to tray disabled. The clock should pause when hidden and refresh on restore. |
-| Installer and upgrade | Install as a normal user and upgrade a v0.1.6 fixture. Confirm locations, sound paths, settings, completion history, and uninstall. Test the installer and portable launch independently. |
+| Installer and upgrade | Install as a normal user and upgrade a v0.1.20 fixture and, separately, a legacy v0.1.6 fixture. Confirm locations, sound paths, settings, completion history, and uninstall. Test the installer and portable launch independently. |
 | Updates | Check About against stable and prerelease responses. Verify download links and the manual steps. Exercise a signed updater if the release advertises in-app installation. |
 
 ## Gaming test matrix

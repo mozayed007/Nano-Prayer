@@ -1,4 +1,4 @@
-# NanoPrayReminder
+# NanoPrayer
 
 ![NanoPrayReminder Banner](static/banner.png)
 > **Credits:** Banner and App Icon Design by [AhmedV19](https://x.com/A7medV19)
@@ -12,7 +12,23 @@
 [![Built with Rust](https://img.shields.io/badge/Backend-Rust-orange.svg)](https://www.rust-lang.org)
 [![Status: Pre-release](https://img.shields.io/badge/Status-Pre--release-orange.svg)](https://github.com/mozayed007/Nano-Prayer/releases)
 
-NanoPrayer is a Windows app for local prayer times and reminders, built with Rust, Tauri, and Svelte. Get the installer or portable executable from [GitHub Releases](https://github.com/mozayed007/Nano-Prayer/releases). Version 0.1.20 fixes saved reminders, playback volume, and the Fajr recording selected by older profiles. [Prerelease notes](docs/PRERELEASE-0.1.20.md)
+NanoPrayer shows local prayer times, the next prayer countdown, and a dual Hijri and Gregorian calendar on Windows. Reminders keep running when the window is in the tray.
+
+[Download a published Windows build](https://github.com/mozayed007/Nano-Prayer/releases) · [What's new in the v0.1.21 candidate](docs/PRERELEASE-0.1.21.md) · [Release history](docs/RELEASE-HISTORY.md)
+
+## Explore the sky in v0.1.21
+
+The sky on **Today** changes with the sun and moon at your selected location. The illustration updates each minute while visible. A crescent can appear in daylight, and the moon can be below the horizon at night.
+
+![Today in Cairo with the sunset preview open beside the live prayer timetable](docs/images/sky-preview.png)
+
+1. Choose **Today → Explore sky**. Drag the slider or use the arrow keys to move one minute at a time.
+2. Jump to **Dawn**, **Sunrise**, **Solar noon**, **Sunset**, **Dusk**, or **Night**. Only events that occur on that local date appear.
+3. Choose **Back to live** or press **Esc** to return to the countdown.
+
+The preview changes only the illustrated sky and its clock. The timetable and alarms stay on live time. Solar events can differ from your prayer times because the prayer calculation method and manual adjustments apply to the timetable.
+
+[See Cairo from dawn to night](docs/images/cairo-sky.png) · [Arabic preview](docs/images/sky-preview-ar.png) · [How the sky works](docs/DESIGN-AND-PERFORMANCE.md#live-sky-and-preview)
 
 ---
 
@@ -28,6 +44,10 @@ NanoPrayer is a Windows app for local prayer times and reminders, built with Rus
 - **Before and After Prayer** have separate switches, offsets, and sound options. Set the offset in minutes and choose **Save**. **Remind in 5 min** on an on-time alert replaces After Prayer for that occurrence only.
 - **Automation** uses the JSON CLI and MCP server. See the [AX guide](docs/AX.md) for the supported tools.
 
+### Edit a reminder in v0.1.21
+
+Select a prayer in the **Today** timetable to open its reminder settings. Adjust the sound, volume, and before or after offsets, then choose **Save**. **Playback level** shows the combined volume. A scheduled alert takes priority over a sound preview, and stopping the preview leaves the alert playing.
+
 ---
 
 ## 💻 Tech Stack
@@ -37,7 +57,8 @@ NanoPrayer is a Windows app for local prayer times and reminders, built with Rus
 | Rust workspace (`core` + `src-tauri` + AX binaries) | Backend logic, native shell, CLI, and MCP |
 | Tauri 2                                       | Desktop application framework          |
 | Svelte 5 + SvelteKit + Vite                   | Frontend UI                            |
-| Bun                               | Frontend tools and desktop build hooks |
+| Bun | Frontend tools and desktop build hooks |
+| [SunCalc](https://github.com/mourner/suncalc) | Offline sun and moon calculations for the illustration ([license](static/suncalc-license.txt)) |
 
 ---
 
@@ -52,7 +73,8 @@ NanoPrayer/
 ├── docs/                  # Release history, QA, and integration guides
 ├── src-tauri/             # Tauri backend (commands, scheduler, tray, audio)
 ├── src/                   # SvelteKit frontend routes + components
-├── static/                # Web/static assets (banner, favicon)
+├── static/                # Web assets and third-party notices
+├── tests/                 # Sky and local date regression tests
 ├── scripts/               # Build and environment scripts
 ├── .github/workflows/     # CI/CD release pipeline
 ├── CHANGELOG.md           # Release notes by version
@@ -63,7 +85,17 @@ NanoPrayer/
 
 ## 🚀 Installation
 
-### Prerequisites
+### Windows x64 downloads
+
+From [GitHub Releases](https://github.com/mozayed007/Nano-Prayer/releases), choose the setup executable for a per-user installation or the portable executable to run directly. Both use the current Windows account's settings. Quit the running app from the tray before switching builds.
+
+For an unsigned prerelease, download `SHA256SUMS.txt` from the same release. In the download folder, run this PowerShell command and enter the downloaded filename. Compare the result with the matching entry before launching the app.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath (Read-Host "Downloaded executable")
+```
+
+### Building from source
 
 - **Rust MSVC toolchain** with `cargo` in `PATH`
 - **Bun** for the desktop build hooks
@@ -84,14 +116,11 @@ Tauri’s development and build hooks use Bun.
 ### Build
 
 ```bash
-# Frontend production build
-bun run build
+# Production frontend, TypeScript, sky tests and Rust workspace tests
+bun run check:all
 
-# Rust workspace tests
-cargo test --workspace --locked
-
-# Desktop release build
-bun run tauri:build
+# Windows x64 prerelease without updater signatures
+bun run tauri:build --ci --no-sign -- --locked
 ```
 
 Installers are generated under:
@@ -163,7 +192,8 @@ bun run tauri:dev
 - 🚀 Release automation: [`.github/workflows/release.yml`](.github/workflows/release.yml)
 - Windows UI, package, and gaming checks: [Testing and profiling](docs/TESTING-AND-PROFILING.md)
 - Visual design and measured WebView results: [Design and performance review](docs/DESIGN-AND-PERFORMANCE.md)
-- Current prerelease: [v0.1.20 notes](docs/PRERELEASE-0.1.20.md)
+- [v0.1.21 candidate notes and release checklist](docs/PRERELEASE-0.1.21.md)
+- [v0.1.20 reminder and playback fixes](docs/PRERELEASE-0.1.20.md)
 - Patch notes for previous releases: [Release history](docs/RELEASE-HISTORY.md)
 - Timing, calendar, and desktop follow-up: [Rust desktop plan](docs/RUST-DESKTOP-PLAN.md)
 

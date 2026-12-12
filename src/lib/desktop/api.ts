@@ -82,7 +82,7 @@ export async function openDialog() {
     const mod = await import("@tauri-apps/plugin-dialog");
     return mod.open({
       multiple: false,
-      filters: [{ name: "Audio Files", extensions: ["mp3", "wav", "ogg"] }],
+      filters: [{ name: "Audio Files", extensions: ["mp3", "wav"] }],
     });
   }
 

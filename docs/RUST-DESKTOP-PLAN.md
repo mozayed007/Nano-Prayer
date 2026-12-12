@@ -10,6 +10,12 @@ The main renderer pauses Today updates when hidden, minimizes compositor work th
 
 **Not run here.** The exact candidate needs a process-tree soak and game frame-time captures with NanoPrayer exited, visible, minimized, and in the tray. Report exclusive fullscreen, borderless fullscreen, and regular windowed separately. If the hidden renderer still costs sustained GPU or memory, trace it before choosing between further suspension and creating the WebView only when opened.
 
+## Today and reminder previews in v0.1.21
+
+- The [live sky and preview](DESIGN-AND-PERFORMANCE.md#live-sky-and-preview) use the selected coordinates and local date. The preview clock stays in the frontend. Rust supplies the timetable, current and next row eligibility, and remaining seconds. Today rounds the countdown up to minutes and shows a sub-minute label in the last minute.
+- [Today](../src/routes/+page.svelte) links a timetable row to `/settings/?prayer=<key>`. The [reminder editor](../src/routes/settings/+page.svelte) shows one prayer at a time and the product of the global and prayer volumes.
+- The [audio worker](../src-tauri/src/audio.rs) distinguishes previews from scheduled playback. A scheduled alert can replace a preview. Preview controls cannot pause, replace, or stop an active alert. Preview callers can wait for completion and receive decoder errors.
+
 ## Prayer schedule, location, and Qiyam
 
 - Read civil dates and local time from the active location's IANA timezone. Use UTC for countdowns and delivery. Settings → Location can select a saved city or, with consent, use Windows geolocation. Settings → Calculation applies manual minute offsets and the chosen calculation method and Asr madhab. [Timezone helpers](../core/src/time_zone.rs) · [Windows location code](../src-tauri/src/native_location.rs) · [Windows location permission](https://learn.microsoft.com/en-us/uwp/api/windows.devices.geolocation.geolocator.requestaccessasync)

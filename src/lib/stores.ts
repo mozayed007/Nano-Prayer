@@ -1,6 +1,6 @@
 import { derived, writable } from 'svelte/store';
 import { defaultAccent, defaultGradient, themeColor } from './appearance';
-import type { AppConfig, VisualMode } from './types';
+import type { AppConfig, Coordinates, VisualMode } from './types';
 import { normalizeLanguage, type Language } from './locales';
 import { translator } from './messages';
 
@@ -10,7 +10,7 @@ export const visualMode = writable<VisualMode>('performance');
 export const language = writable<Language>('en');
 export const t = derived(language, translator);
 export const palette = writable({ accent: defaultAccent as string, gradient: defaultGradient });
-export const prayerDisplay = writable<{ timezone?: string; showHijri: boolean; showArabic: boolean } | null>(null);
+export const prayerDisplay = writable<{ coordinates: Coordinates; timezone?: string; showHijri: boolean; showArabic: boolean } | null>(null);
 
 export function syncDesktopConfig(config: AppConfig) {
   const { appearance } = config;
@@ -26,7 +26,9 @@ export function syncDesktopConfig(config: AppConfig) {
       end_color: themeColor(appearance.panel_gradient?.end_color, defaultGradient.end_color),
     },
   });
-  const timezone = config.locations[config.current_location_index]?.timezone;
+  // Match the Makkah fallback used by the desktop calculator before setup.
+  const location = config.locations[config.current_location_index];
+  const timezone = location ? location.timezone : 'Asia/Riyadh';
   let validTimezone: string | undefined;
   if (timezone) {
     try {
@@ -36,5 +38,10 @@ export function syncDesktopConfig(config: AppConfig) {
       // Old or manually edited profiles can contain an invalid IANA timezone.
     }
   }
-  prayerDisplay.set({ timezone: validTimezone, showHijri: config.show_hijri, showArabic: appearance.show_arabic });
+  prayerDisplay.set({
+    coordinates: location?.coordinates ?? { latitude: 21.4225, longitude: 39.8262 },
+    timezone: validTimezone,
+    showHijri: config.show_hijri,
+    showArabic: appearance.show_arabic,
+  });
 }

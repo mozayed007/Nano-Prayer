@@ -125,6 +125,8 @@ const en = {
   enabled: "Enabled", disabled: "Paused", playSound: "Play a sound", chooseSound: "Choose audio file",
   builtInSound: "Built-in sound", stopPreview: "Stop preview", invalidDate: "Enter a valid date.",
   locationTime: "Alarms follow the time zone of your selected prayer location.",
+  exploreSky: "Explore sky", skyPreview: "Sky preview", live: "Back to live",
+  dawn: "Dawn", sunrise: "Sunrise", solarNoon: "Solar noon", sunset: "Sunset", dusk: "Dusk", night: "Night",
 } as const;
 
 type TextKey = keyof typeof en;
@@ -146,6 +148,8 @@ const translations: Partial<Record<Language, Partial<CalendarText>>> = {
     enabled: "مفعّل", disabled: "متوقف", playSound: "تشغيل صوت", chooseSound: "اختر ملفًا صوتيًا",
     builtInSound: "الصوت المدمج", stopPreview: "إيقاف المعاينة", invalidDate: "أدخل تاريخًا صالحًا.",
     locationTime: "تتبع المنبهات المنطقة الزمنية لموقع الصلاة المحدد.",
+    exploreSky: "استكشف السماء", skyPreview: "معاينة السماء", live: "العودة للآن",
+    dawn: "الفجر المدني", sunrise: "الشروق", solarNoon: "الزوال", sunset: "الغروب", dusk: "الشفق", night: "الليل",
   },
 };
 

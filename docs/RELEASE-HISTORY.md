@@ -2,6 +2,14 @@
 
 The public release links below identify historical downloads.
 
+## v0.1.21 candidate
+
+- **Today** follows the active city's sky. Preview the local day with the slider or jump to a solar event while the timetable stays live.
+- Open reminder settings from a timetable row. Check the combined playback level and preview the sound. Scheduled alerts take priority.
+- The countdown rounds up to the displayed minute. Before Fajr, the timetable no longer marks the coming evening's Isha as current. Removing an earlier saved city keeps the selected city active.
+
+[Candidate notes and verification](PRERELEASE-0.1.21.md) · [Sky preview](../README.md#explore-the-sky-in-v0121)
+
 ## v0.1.20 prerelease
 
 - Previews and scheduled prayer sounds apply the same master and prayer volume. Daytime prayers with a saved reference to the bundled Fajr recording use the standard Adhan.

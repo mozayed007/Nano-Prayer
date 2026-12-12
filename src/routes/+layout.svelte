@@ -30,6 +30,11 @@
       icon: "M6 5h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z M8 3v4 M16 3v4 M4 11h16",
     },
     {
+      href: "/agenda",
+      label: "agenda",
+      icon: "M7 3h10v4H7z M7 5H4v16h16V5h-3 M8 11h8 M8 16h8",
+    },
+    {
       href: "/statistics",
       label: "stats",
       icon: "M5 20v-6 M12 20V8 M19 20V10 M3 20h18",
@@ -38,11 +43,6 @@
       href: "/settings",
       label: "settings",
       icon: "M4 8h7 M15 8h5 M4 16h1 M9 16h11 M15 8a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z M9 16a2 2 0 1 0-4 0 2 2 0 0 0 4 0Z",
-    },
-    {
-      href: "/agenda",
-      label: "agenda",
-      icon: "M7 3h10v4H7z M7 5H4v16h16V5h-3 M8 11h8 M8 16h8",
     },
     {
       href: "/about",
@@ -215,8 +215,9 @@
     <a class="skip-link" href="#app-content">Skip to content</a>
     <header class="app-chrome">
       <a class="app-brand" href="/" aria-label="NanoPrayer home">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-          <path d="M5 20V11c0-4 7-8 7-8s7 4 7 8v9H5Z M10 20v-5a2 2 0 0 1 4 0v5" />
+        <svg width="29" height="32" viewBox="0 0 30 34" fill="currentColor" aria-hidden="true">
+          <path d="M2 31V17Q2 10 15 2q13 8 13 15v14h-7v-9q0-4-6-8-6 4-6 8v9Z" />
+          <path d="M12 31v-8q0-2 3-5 3 3 3 5v8Z" opacity=".62" />
         </svg>
         <span>NanoPrayer</span>
       </a>
@@ -273,7 +274,8 @@
     align-items: center;
     gap: 0.625rem;
     font-weight: 700;
-    font-size: 1.05rem;
+    font-size: 1.12rem;
+    letter-spacing: -.025em;
     padding: 0.625rem;
   }
 
@@ -300,8 +302,8 @@
   .nav-link {
     display: flex;
     align-items: center;
-    gap: 0.625rem;
-    min-height: 2.5rem;
+    gap: 0.75rem;
+    min-height: 2.75rem;
     padding: 0.375rem 0.625rem;
     border-radius: 0.625rem;
     color: var(--text-muted);
@@ -335,13 +337,15 @@
 
   .skip-link:focus { transform: none; }
 
-  @media (max-width: 39rem) {
+  @media (max-width: 49rem) {
     .nav-link span { display: none; }
+    .app-chrome, .app-nav { gap: .125rem; }
+    .nav-link { padding-inline: .55rem; }
   }
 
   @media (min-width: 60rem) {
     .app-shell {
-      grid-template-columns: 11.5rem minmax(0, 1fr);
+      grid-template-columns: clamp(11.75rem, 17vw, 14rem) minmax(0, 1fr);
       grid-template-rows: minmax(0, 1fr);
     }
 
@@ -354,7 +358,14 @@
       overflow: auto;
     }
 
-    .app-brand { display: flex; }
+    .app-brand { display: flex; margin-bottom: 1.375rem; }
+    .app-nav a:nth-child(5) { margin-block-start: 1rem; }
+    .nav-link span { white-space: normal; overflow-wrap: anywhere; }
+    .theme-button { border: 1px solid var(--hairline); }
+    .app-content {
+      padding-inline: clamp(1.5rem, 3.2vw, 3.5rem);
+      padding-block: clamp(1rem, 10vh - 2.75rem, 3.5rem);
+    }
     .app-nav { flex-direction: column; justify-content: start; flex-wrap: nowrap; }
     .nav-link { padding-inline: 0.75rem; }
   }

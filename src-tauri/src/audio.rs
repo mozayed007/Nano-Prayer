@@ -2,34 +2,48 @@ use rodio::{Decoder, OutputStream, Sink};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc::{channel, RecvTimeoutError, Sender},
-    Arc,
-};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
+use tokio::sync::oneshot;
 
-pub enum AudioCommand {
-    Play(PathBuf, f32),
-    PlayEmbedded(&'static [u8], f32),
+enum Source {
+    File(PathBuf),
+    Bundled(&'static [u8]),
+}
+
+type PreviewResult = oneshot::Sender<Result<(), String>>;
+
+enum AudioCommand {
+    Play(Source, f32, Option<PreviewResult>),
     Pause,
     Resume,
+    StopPreview,
     Stop,
 }
 
 pub struct AudioPlayer {
     sender: Sender<AudioCommand>,
-    alive: Arc<AtomicBool>,
 }
 
 struct Playback {
     sink: Sink,
     _stream: OutputStream,
+    preview: Option<PreviewResult>,
+}
+
+// A scheduled alert can replace a preview, but preview controls must never
+// interrupt an alert that arrived while the settings window was open.
+impl Drop for Playback {
+    fn drop(&mut self) {
+        if let Some(done) = self.preview.take() {
+            let _ = done.send(Ok(()));
+        }
+    }
 }
 
 impl Playback {
-    fn start<R>(reader: R, volume: f32, active: &mut Option<Self>) -> Result<(), String>
+    fn start<R>(reader: R, volume: f32, active: &mut Option<Self>) -> Result<Self, String>
     where
         R: Read + Seek + Send + Sync + 'static,
     {
@@ -39,20 +53,23 @@ impl Playback {
         let sink = Sink::try_new(&handle).map_err(|error| error.to_string())?;
         sink.set_volume(volume);
         sink.append(source);
-        *active = Some(Self {
+        Ok(Self {
             sink,
             _stream: stream,
-        });
-        Ok(())
+            preview: None,
+        })
+    }
+}
+
+impl AudioCommand {
+    fn allowed_during_alert(&self) -> bool {
+        matches!(self, Self::Play(_, _, None) | Self::Stop)
     }
 }
 
 impl AudioPlayer {
     pub fn new() -> Self {
-        let (sender, receiver) = channel();
-        let alive = Arc::new(AtomicBool::new(true));
-        let alive_clone = Arc::clone(&alive);
-
+        let (sender, receiver) = channel::<AudioCommand>();
         thread::spawn(move || {
             let mut active: Option<Playback> = None;
             loop {
@@ -77,22 +94,44 @@ impl AudioPlayer {
                     command
                 };
 
-                match command {
-                    AudioCommand::Play(path, volume) => {
-                        let result = File::open(path)
-                            .map_err(|error| error.to_string())
-                            .and_then(|file| {
-                                Playback::start(BufReader::new(file), volume, &mut active)
-                            });
-                        if let Err(error) = result {
-                            tracing::error!("Failed to play audio file: {error}");
-                        }
+                if !command.allowed_during_alert()
+                    && active
+                        .as_ref()
+                        .is_some_and(|p| p.preview.is_none() && !p.sink.empty())
+                {
+                    if let AudioCommand::Play(_, _, Some(done)) = command {
+                        let _ = done.send(Err("Wait for the active alert to finish.".into()));
                     }
-                    AudioCommand::PlayEmbedded(bytes, volume) => {
-                        if let Err(error) =
-                            Playback::start(std::io::Cursor::new(bytes), volume, &mut active)
-                        {
-                            tracing::error!("Failed to play bundled audio: {error}");
+                    continue;
+                }
+
+                match command {
+                    AudioCommand::Play(source, volume, preview) => {
+                        // Even an invalid replacement must release the previous preview.
+                        if preview.is_some() {
+                            active = None;
+                        }
+                        let result = match source {
+                            Source::File(path) => File::open(&path)
+                                .map_err(|error| format!("{}: {error}", path.display()))
+                                .and_then(|file| {
+                                    Playback::start(BufReader::new(file), volume, &mut active)
+                                }),
+                            Source::Bundled(bytes) => {
+                                Playback::start(std::io::Cursor::new(bytes), volume, &mut active)
+                            }
+                        };
+                        match result {
+                            Ok(mut playback) => {
+                                playback.preview = preview;
+                                active = Some(playback);
+                            }
+                            Err(error) => {
+                                tracing::error!("Failed to play audio: {error}");
+                                if let Some(done) = preview {
+                                    let _ = done.send(Err(error));
+                                }
+                            }
                         }
                     }
                     AudioCommand::Pause => {
@@ -105,18 +144,12 @@ impl AudioPlayer {
                             playback.sink.play();
                         }
                     }
-                    AudioCommand::Stop => active = None,
+                    AudioCommand::StopPreview | AudioCommand::Stop => active = None,
                 }
             }
-
-            alive_clone.store(false, Ordering::SeqCst);
         });
 
-        Self { sender, alive }
-    }
-
-    pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::SeqCst)
+        Self { sender }
     }
 
     pub fn play_scheduled_sound(
@@ -135,59 +168,57 @@ impl AudioPlayer {
     }
 
     pub fn play_file(&self, path: PathBuf, volume: f32) -> Result<(), String> {
-        if !self.is_alive() {
-            tracing::error!("Cannot play file: audio thread is not alive");
-            return Err("Audio thread is not alive".to_string());
-        }
-        self.sender
-            .send(AudioCommand::Play(path, volume))
-            .map_err(|e| {
-                tracing::error!("Failed to send Play command to audio thread: {}", e);
-                e.to_string()
-            })
+        self.send(AudioCommand::Play(Source::File(path), volume, None))
     }
 
     pub fn play_embedded(&self, bytes: &'static [u8], volume: f32) -> Result<(), String> {
-        if !self.is_alive() {
-            tracing::error!("Cannot play embedded audio: audio thread is not alive");
-            return Err("Audio thread is not alive".to_string());
+        self.send(AudioCommand::Play(Source::Bundled(bytes), volume, None))
+    }
+
+    pub async fn preview(
+        &self,
+        custom: Option<PathBuf>,
+        bundled: &'static [u8],
+        volume: f32,
+        wait_for_end: bool,
+    ) -> Result<(), String> {
+        let source = match custom {
+            Some(path) => Source::File(path),
+            None => Source::Bundled(bundled),
+        };
+        let (done, result) = oneshot::channel();
+        self.send(AudioCommand::Play(source, volume, Some(done)))?;
+        if wait_for_end {
+            result
+                .await
+                .map_err(|_| "Audio thread stopped".to_string())?
+        } else {
+            Ok(())
         }
+    }
+
+    fn send(&self, command: AudioCommand) -> Result<(), String> {
         self.sender
-            .send(AudioCommand::PlayEmbedded(bytes, volume))
-            .map_err(|e| {
-                tracing::error!("Failed to send PlayEmbedded command to audio thread: {}", e);
-                e.to_string()
-            })
+            .send(command)
+            .map_err(|_| "Audio thread stopped".to_string())
+    }
+
+    pub fn stop_preview(&self) -> Result<(), String> {
+        self.send(AudioCommand::StopPreview)
     }
 
     pub fn stop(&self) {
-        if !self.is_alive() {
-            tracing::warn!("Cannot stop audio: audio thread is not alive");
-            return;
-        }
-        if let Err(e) = self.sender.send(AudioCommand::Stop) {
-            tracing::error!("Failed to send Stop command to audio thread: {}", e);
+        if let Err(error) = self.send(AudioCommand::Stop) {
+            tracing::error!("Cannot stop audio: {error}");
         }
     }
 
-    pub fn pause(&self) {
-        if !self.is_alive() {
-            tracing::warn!("Cannot pause audio: audio thread is not alive");
-            return;
-        }
-        if let Err(e) = self.sender.send(AudioCommand::Pause) {
-            tracing::error!("Failed to send Pause command to audio thread: {}", e);
-        }
+    pub fn pause(&self) -> Result<(), String> {
+        self.send(AudioCommand::Pause)
     }
 
-    pub fn resume(&self) {
-        if !self.is_alive() {
-            tracing::warn!("Cannot resume audio: audio thread is not alive");
-            return;
-        }
-        if let Err(e) = self.sender.send(AudioCommand::Resume) {
-            tracing::error!("Failed to send Resume command to audio thread: {}", e);
-        }
+    pub fn resume(&self) -> Result<(), String> {
+        self.send(AudioCommand::Resume)
     }
 }
 
@@ -212,6 +243,29 @@ pub struct AudioState(pub std::sync::Arc<AudioPlayer>);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alerts_take_priority_over_preview_commands() {
+        let (done, _) = oneshot::channel();
+        let preview = AudioCommand::Play(Source::Bundled(REMINDER_SOUND), 0.5, Some(done));
+        assert!(!preview.allowed_during_alert());
+        assert!(!AudioCommand::StopPreview.allowed_during_alert());
+        assert!(!AudioCommand::Pause.allowed_during_alert());
+        assert!(!AudioCommand::Resume.allowed_during_alert());
+        assert!(
+            AudioCommand::Play(Source::Bundled(REMINDER_SOUND), 0.5, None).allowed_during_alert()
+        );
+        assert!(AudioCommand::Stop.allowed_during_alert());
+    }
+
+    #[test]
+    fn preview_reports_decode_failure_without_opening_a_device() {
+        let player = AudioPlayer::new();
+        assert!(
+            tauri::async_runtime::block_on(player.preview(None, b"invalid audio", 0.0, true))
+                .is_err()
+        );
+    }
 
     #[test]
     fn both_volume_controls_apply_and_either_can_silence_playback() {

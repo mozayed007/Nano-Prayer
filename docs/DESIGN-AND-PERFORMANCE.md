@@ -1,10 +1,23 @@
 # NanoPrayer design and performance review
 
-Reviewed on November 27, 2026. The measurements below compare two earlier Windows Tauri builds with v0.1.6 package metadata. The [v0.1.7 runbook](PRERELEASE-0.1.7.md) tracks the expanded candidate.
+## Live sky and preview
 
-For the saved settings and prayer sound changes in v0.1.20, see the [prerelease notes](PRERELEASE-0.1.20.md). The timings below belong to the earlier builds.
+In the [v0.1.21 candidate](PRERELEASE-0.1.21.md), **Today** keeps the current and next prayer visible in the timetable while the other panel switches between the live countdown and **Explore sky**. Each prayer row links to its reminder editor. The sky uses its own colors so dawn and dusk remain distinct in light and dark themes.
 
-## Design
+![Eight views of the Cairo skyline on December 23, 2026, from dawn to night](images/cairo-sky.png)
+
+- **Position and light.** [sky.ts](../src/lib/sky.ts) uses SunCalc locally. Sun altitude and time relative to solar noon set the colors. The moon uses its own altitude, direction, illuminated fraction, and tilt. [PrayerSky.svelte](../src/lib/components/PrayerSky.svelte) projects both bodies into an illustrated skyline. The sizes and distances are artistic. The illustration cannot predict a local crescent sighting.
+- **Live time.** [Today](../src/routes/+page.svelte) refreshes at the minute boundary while visible. Hiding the view pauses its timer. Restoring the view refreshes it. The Rust scheduler continues independently.
+- **Preview time.** [SkyPreview.svelte](../src/lib/components/SkyPreview.svelte) tracks elapsed minutes within the city's local date. The slider skips missing wall times and shows the UTC offset on longer days. Its color track is sampled when the preview opens. A local date change returns the panel to live time.
+- **Keyboard and language.** The slider receives focus on entry and announces the selected time. Escape returns focus to **Explore sky**. [Arabic at 800 × 600](images/sky-preview-ar.png) shows the right-to-left controls and the timetable side by side.
+
+[Sky regression tests](../tests/sky.test.mjs) · [SunCalc license](../static/suncalc-license.txt) · [Windows checks](TESTING-AND-PROFILING.md#desktop-end-to-end)
+
+## Earlier design and measurements
+
+The November 27, 2026 review below compared two earlier Windows Tauri builds with v0.1.6 package metadata. Its timings apply only to those builds. The [v0.1.7 runbook](PRERELEASE-0.1.7.md) tracks the subsequent candidate.
+
+### Original design
 
 Today presents the next prayer and daily timetable in one view. The countdown sits beside a small, original pierced-stone illustration inspired by octagonal and eight-point geometry in Islamic architectural screens. The decorative illustration has empty alternative text. v0.1.7 extends the same visual system to the Calendar and Agenda and places the moon phase beside the dates. [The Met on geometric decoration](https://www.metmuseum.org/essays/geometric-patterns-in-islamic-art) · [The Met's sandstone screen](https://www.metmuseum.org/de/learn/educators/curriculum-resources/art-of-the-islamic-world/unit-three/featured-works-of-art/image-15)
 
@@ -58,4 +71,4 @@ This run produced six samples per state, with five CPU intervals. The raw proces
 | High | Earlier after-prayer reminders matched a window immediately after prayer. The candidate evaluates the configured delay before matching an alert window. [Scheduler](../src-tauri/src/scheduler.rs) | Verify the exact UTC deadline, delays that cross midnight, and resume behavior on the packaged build. |
 | High | The Windows game replay and GPU traces for all three presentation modes remain pending. [Gaming matrix](TESTING-AND-PROFILING.md#gaming-test-matrix) | Compare the same replay in fullscreen, borderless fullscreen, and windowed modes before claiming FPS gains. |
 | Medium | Today previously requested a second copy of desktop settings. The scheduler also wrote an unchanged tray tooltip on each pass. [Shared configuration](../src/lib/stores.ts) · [Scheduler](../src-tauri/src/scheduler.rs) | The frontend now shares display settings. The scheduler writes a tooltip only when its label changes. Prayer times are cached by city date and rebuilt when settings change. |
-| Medium | Playback previously opened the output device at launch. The Windows fixture confirmed it now opens on demand and closes after stop or completion. A paused sound keeps its output so it can resume. [Audio worker](../src-tauri/src/audio.rs) | Confirm audible output on supported devices. Decoder failures are still logged by the worker after the command acknowledges the queue. |
+| Medium | Playback previously opened the output device at launch. The Windows fixture confirmed it now opens on demand and closes after stop or completion. A paused sound keeps its output so it can resume. [Audio worker](../src-tauri/src/audio.rs) | Confirm audible output on supported devices. In v0.1.21 the worker returns preview failures to the caller. Check a broken recording and confirm that a scheduled alert takes priority. |

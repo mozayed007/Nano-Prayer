@@ -8,12 +8,12 @@
   --accent-soft: color-mix(in srgb, var(--accent-source) 14%, var(--surface-bg));
   --accent-border: color-mix(in srgb, var(--accent) 34%, var(--hairline));
   --canvas: #121c27;
-  --surface-bg: #1b2937;
-  --surface-raised: #223344;
+  --surface-bg: #1a2637;
+  --surface-raised: #233248;
   --glass-bg: #233141;
-  --glass-border: #374858;
+  --glass-border: #314158;
   --glass-shadow: rgba(0, 0, 0, 0.18);
-  --hairline: #374858;
+  --hairline: #314158;
   --text-main: #eef1f8;
   --on-text-main: #111625;
   --text-muted: #aeb8ce;
@@ -26,16 +26,16 @@
   --accent: color-mix(in srgb, var(--accent-source) 36%, #111629);
   --accent-strong: color-mix(in srgb, var(--accent) 84%, black);
   --on-accent: #ffffff;
-  --canvas: #edf0f1;
-  --surface-bg: #fafbfb;
-  --surface-raised: #e6ecef;
-  --glass-bg: #f5f4f0;
+  --canvas: #f3f5fa;
+  --surface-bg: #ffffff;
+  --surface-raised: #ebeff7;
+  --glass-bg: #f6f8fc;
   --glass-border: #d9dbe3;
   --glass-shadow: rgba(17, 22, 41, 0.08);
   --hairline: #dcdee6;
   --text-main: #182033;
   --on-text-main: #fcfbf8;
-  --text-muted: #515e75;
+  --text-muted: #546078;
   --danger: #9a3025;
   color-scheme: light;
 }
@@ -69,7 +69,13 @@ body {
   outline-offset: 2px;
 }
 
-/* One card treatment for the whole app. */
+h1:lang(en), h2:lang(en) {
+  font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  letter-spacing: -0.025em;
+}
+
+button:enabled { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
 .np-surface,
 .glass-card {
   background: var(--surface-bg);

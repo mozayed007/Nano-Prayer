@@ -34,10 +34,12 @@ pub struct PrayerTimesResponse {
     pub maghrib: String,
     pub isha: String,
     pub current_prayer: Option<String>,
+    pub current_prayer_is_listed: bool,
     pub next_prayer: Option<String>,
     pub next_prayer_time: Option<String>,
     pub next_prayer_is_listed: bool,
     pub minutes_to_next: Option<i32>,
+    pub seconds_to_next: Option<i64>,
 }
 
 #[tauri::command]
@@ -101,9 +103,14 @@ pub(crate) fn prayer_response(calc: &PrayerCalculator, times: PrayerTimes) -> Pr
             .get_time(Prayer::Isha)
             .map(|t| calc.format_prayer_hm(t.time_utc))
             .unwrap_or_default(),
+        current_prayer_is_listed: times
+            .current_prayer
+            .and_then(|prayer| times.get_time(prayer))
+            .is_some_and(|row| row.has_passed),
         current_prayer: times.current_prayer.map(|p| p.name().to_string()),
         next_prayer: times.next_prayer.map(|p| p.name().to_string()),
         minutes_to_next: times.minutes_to_next,
+        seconds_to_next: times.seconds_to_next,
         date: times.date.to_string(),
         location_name: times.location_name,
     }
@@ -120,29 +127,24 @@ pub async fn play_adhan(
     custom_path: Option<String>,
     volume: Option<f32>,
     prayer_volume: Option<f32>,
+    wait_for_end: Option<bool>,
     is_fajr: Option<bool>,
 ) -> std::result::Result<(), String> {
     let volume = crate::audio::playback_volume(volume.unwrap_or(1.0), prayer_volume.unwrap_or(1.0));
 
     let is_fajr = is_fajr.unwrap_or(false);
     let path = custom_path.filter(|p| !p.trim().is_empty()).map(PathBuf::from);
-    if let Some(path) = nano_pray_core::config::normalized_adhan_file(is_fajr, path) {
-        if !path.exists() {
-            return Err(format!("Audio file not found: {}", path.display()));
-        }
-        state.inner().0.play_file(path, volume)?;
-    } else {
-        let bytes = crate::audio::default_adhan_bytes(is_fajr);
-        state.inner().0.play_embedded(bytes, volume)?;
-    }
-
-    Ok(())
+    state.0.preview(
+        nano_pray_core::config::normalized_adhan_file(is_fajr, path),
+        crate::audio::default_adhan_bytes(is_fajr),
+        volume,
+        wait_for_end.unwrap_or(false),
+    ).await
 }
 
 #[tauri::command]
 pub async fn stop_audio(state: State<'_, AudioState>) -> std::result::Result<(), String> {
-    state.inner().0.stop();
-    Ok(())
+    state.0.stop_preview()
 }
 
 #[tauri::command]
@@ -151,20 +153,16 @@ pub async fn play_reminder_sound(
     custom_path: Option<String>,
     volume: Option<f32>,
     prayer_volume: Option<f32>,
+    wait_for_end: Option<bool>,
 ) -> std::result::Result<(), String> {
     let volume = crate::audio::playback_volume(volume.unwrap_or(1.0), prayer_volume.unwrap_or(1.0));
 
-    if let Some(path_str) = custom_path.filter(|p| !p.trim().is_empty()) {
-        let path = PathBuf::from(path_str);
-        if !path.exists() {
-            return Err(format!("Audio file not found: {}", path.display()));
-        }
-        state.inner().0.play_file(path, volume)?;
-    } else {
-        state.inner().0.play_embedded(crate::audio::REMINDER_SOUND, volume)?;
-    }
-
-    Ok(())
+    state.0.preview(
+        custom_path.filter(|p| !p.trim().is_empty()).map(PathBuf::from),
+        crate::audio::REMINDER_SOUND,
+        volume,
+        wait_for_end.unwrap_or(false),
+    ).await
 }
 
 #[tauri::command]
@@ -579,14 +577,12 @@ fn percentage(completed: u32, expected: u32) -> f32 {
 
 #[tauri::command]
 pub async fn pause_audio(state: State<'_, AudioState>) -> std::result::Result<(), String> {
-    state.inner().0.pause();
-    Ok(())
+    state.0.pause()
 }
 
 #[tauri::command]
 pub async fn resume_audio(state: State<'_, AudioState>) -> std::result::Result<(), String> {
-    state.inner().0.resume();
-    Ok(())
+    state.0.resume()
 }
 
 #[derive(Debug, Serialize)]
@@ -998,8 +994,25 @@ pub async fn desktop_check_update(
 }
 
 #[cfg(test)]
-mod update_tests {
-    use super::compare_semver;
+mod tests {
+    use super::{compare_semver, prayer_response, Prayer, PrayerCalculator};
+
+    #[test]
+    fn previous_nights_isha_is_not_highlighted_on_todays_timetable() {
+        let calc = PrayerCalculator::new().with_timezone(Some("Asia/Riyadh".into()));
+        let mut times = calc
+            .calculate("2030-05-01".parse().unwrap(), 21.42, 39.82, None)
+            .unwrap();
+        times.current_prayer = Some(Prayer::Isha);
+        for passed in [false, true] {
+            times.prayers.iter_mut()
+                .find(|row| row.prayer == Prayer::Isha)
+                .unwrap()
+                .has_passed = passed;
+            let response = prayer_response(&calc, times.clone());
+            assert_eq!(response.current_prayer_is_listed, passed);
+        }
+    }
 
     #[test]
     fn compare_semver_orders_versions() {

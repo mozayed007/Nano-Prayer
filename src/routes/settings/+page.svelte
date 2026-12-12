@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
+  import { page } from "$app/state";
+  import { prayerKeys, prayerName } from "$lib/messages";
   import { invoke, openDialog, setAutostart } from "$lib/desktop/api";
   import { fade } from "svelte/transition";
-  import { syncDesktopConfig, t, theme } from "$lib/stores";
+  import { language, syncDesktopConfig, t, theme } from "$lib/stores";
   import { defaultAccent, defaultGradient, themeColor } from "$lib/appearance";
   import { normalizeLanguage, type Language } from "$lib/locales";
   import AppearancePalette from "$lib/components/AppearancePalette.svelte";
   import LanguagePicker from "$lib/components/LanguagePicker.svelte";
-  import type { AppConfig, ReminderConfig, SavedLocation, VisualMode } from "$lib/types";
+  import type { AppConfig, SavedLocation, VisualMode } from "$lib/types";
 
   let config = $state<AppConfig | null>(null);
   let baseline: AppConfig | null = null;
@@ -22,7 +24,10 @@
 
   // Location search state
   let searchQuery = $state("");
-  let searchResults = $state<any[]>([]);
+  type City = { name: string; country: string; latitude: number; longitude: number; timezone: string };
+  let searchResults = $state<City[]>([]);
+  let searchMessage = $state("");
+  let searchRequest = 0;
   let searching = $state(false);
   let locating = $state(false);
   let detectionMessage = $state("");
@@ -52,10 +57,30 @@
     "SeventhOfTheNight",
     "TwilightAngle",
   ];
-  const prayerOrder = ["fajr", "sunrise", "dhuhr", "asr", "maghrib", "isha", "qiyam"];
+  const prayerOrder: readonly string[] = [...prayerKeys, "qiyam"];
+  let selectedPrayer = $state("fajr");
+  let content = $state<HTMLDivElement>();
+
+  function selectTab(tab: string) {
+    activeTab = tab;
+    content?.scrollTo(0, 0);
+  }
+
+  function prayerLabel(prayer: string) {
+    return prayer === "qiyam" ? $t("qiyam") : prayerName($language, prayer);
+  }
+
+  function revealInvalidOffset(prayer: string, phase: string) {
+    selectTab("reminders");
+    selectedPrayer = prayer;
+    void tick().then(() => document.getElementById("reminder-" + phase + "-" + prayer)?.focus());
+  }
 
   function editConfig(saved: AppConfig) {
     config = saved;
+    if (!saved.reminders[selectedPrayer]) {
+      selectedPrayer = prayerOrder.find((prayer) => saved.reminders[prayer]) ?? "fajr";
+    }
     selectedLanguage = normalizeLanguage(saved.appearance.language);
     config.appearance.accent_color = themeColor(saved.appearance.accent_color, defaultAccent);
     const gradient = saved.appearance.panel_gradient;
@@ -79,11 +104,15 @@
     }
   }
 
-  function togglePhase(settings: ReminderConfig, phase: "before" | "after", enabled: boolean) {
+  function togglePhase(prayer: string, phase: "before" | "after", enabled: boolean) {
+    if (!config) return;
+    const settings = config.reminders[prayer];
     const minutes = phase === "before" ? "minutes_before" : "minutes_after";
     settings[phase === "before" ? "before_enabled" : "after_enabled"] = enabled;
-    if (!Number.isInteger(settings[minutes]) || settings[minutes] <= 0) {
-      settings[minutes] = phase === "before" ? 15 : 5;
+    const saved = baseline?.reminders[prayer]?.[minutes] ?? 0;
+    if (!Number.isInteger(settings[minutes]) || settings[minutes] <= 0 ||
+        (settings[minutes] > 60 && settings[minutes] !== saved)) {
+      settings[minutes] = saved > 0 ? saved : phase === "before" ? 15 : 5;
     }
   }
 
@@ -96,10 +125,18 @@
       for (const [prayer, reminder] of Object.entries(config.reminders)) {
         for (const phase of ["before", "after"] as const) {
           const minutes = reminder[`minutes_${phase}`];
+          if (!reminder.enabled && (!Number.isInteger(minutes) || minutes < 1 || minutes > 60)) {
+            // A hidden invalid input must not block saving a disabled prayer.
+            const field = phase === "before" ? "minutes_before" : "minutes_after";
+            reminder[field] = baseline.reminders[prayer][field];
+            continue;
+          }
           if (!Number.isInteger(minutes) || (reminder[`${phase}_enabled`] && minutes <= 0)) {
+            revealInvalidOffset(prayer, phase);
             throw new Error(`Enter a positive whole number of minutes for the ${prayer} ${phase} reminder.`);
           }
           if (minutes > 60 && minutes !== baseline.reminders[prayer]?.[`minutes_${phase}`]) {
+            revealInvalidOffset(prayer, phase);
             throw new Error(`Choose up to 60 minutes for the ${prayer} ${phase} reminder.`);
           }
         }
@@ -151,19 +188,32 @@
     }
   }
 
+  function resetSearch() {
+    searchRequest++;
+    searching = false;
+    searchResults = [];
+    searchMessage = "";
+  }
+
   async function searchCity() {
-    if (searchQuery.length < 3) return;
+    const query = searchQuery.trim();
+    if (query.length < 3 || searching) return;
+    resetSearch();
+    const request = searchRequest;
     searching = true;
     try {
-      searchResults = await invoke("search_cities", { query: searchQuery });
-    } catch (e) {
-      console.error(e);
+      const cities = await invoke<City[]>("search_cities", { query });
+      if (request !== searchRequest) return;
+      searchResults = cities;
+      if (!cities.length) searchMessage = "No cities found. Try a different spelling.";
+    } catch (error) {
+      if (request === searchRequest) searchMessage = "City search failed. " + error;
     } finally {
-      searching = false;
+      if (request === searchRequest) searching = false;
     }
   }
 
-  function addLocation(city: any) {
+  function addLocation(city: City) {
     if (!config) return;
     const newLoc: SavedLocation = {
       id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
@@ -224,207 +274,123 @@
 
   function removeLocation(index: number) {
     if (!config) return;
+    const active = config.current_location_index;
     config.locations = config.locations.filter((_, i) => i !== index);
-    if (config.current_location_index >= config.locations.length) {
-      config.current_location_index = Math.max(0, config.locations.length - 1);
-    }
+    config.current_location_index = index < active
+      ? active - 1
+      : Math.min(active, Math.max(0, config.locations.length - 1));
   }
 
   let bundledFajrNotice = $state<string | null>(null);
 
-  async function selectAdhanFile(prayer: string) {
-    if (!config) return;
-    try {
-      const selected = await openDialog();
-
-      if (selected && typeof selected === "string") {
-        if (config.reminders[prayer]) {
-          const resolved = await invoke<string | null>(
-            "resolve_adhan_file", { prayer, path: selected },
-          );
-          config.reminders[prayer].custom_sound = resolved;
-          bundledFajrNotice = resolved === null ? prayer : null;
-          if (previewingPrayer === prayer) await stopPreview();
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  }
-
-  function clearAdhanFile(prayer: string) {
-    if (config && config.reminders[prayer]) {
-      bundledFajrNotice = null;
-      config.reminders[prayer].custom_sound = null;
-      if (previewingPrayer === prayer) {
-        void stopPreview();
-      }
-    }
-  }
-
-  async function selectReminderFile(prayer: string) {
-    if (!config) return;
-    try {
-      const selected = await openDialog();
-      if (selected && typeof selected === "string") {
-        if (config.reminders[prayer]) {
-          config.reminders[prayer].custom_reminder_sound = selected;
-        }
-      }
-    } catch (e) {
-      console.error(e);
-    }
-  }
-
-  function clearReminderFile(prayer: string) {
-    if (config && config.reminders[prayer]) {
-      config.reminders[prayer].custom_reminder_sound = null;
-      if (previewingReminderPrayer === prayer) {
-        void stopReminderPreview();
-      }
-    }
-  }
-
-  let previewingPrayer = $state<string | null>(null);
-  let previewPaused = $state(false);
-  let previewBusy = $state(false);
+  type Track = "adhan" | "reminder";
+  const tracks: Track[] = ["adhan", "reminder"];
+  const isArabic = $derived($language === "ar");
+  const copy = $derived(isArabic ? {
+    before: "قبل الموعد", after: "بعد الموعد", minutes: "دقيقة", sound: "الصوت", adhan: "الأذان",
+    master: "الصوت العام", volume: "صوت الصلاة", output: "مستوى التشغيل", alert: "صوت التذكير",
+    resume: "متابعة", pause: "إيقاف مؤقت", stop: "إيقاف", browse: "اختيار ملف", reset: "إعادة الضبط",
+  } : {
+    before: "Before", after: "After", minutes: "min", sound: "Sound", adhan: "Adhan",
+    master: "Global volume", volume: "Prayer volume", output: "Playback level", alert: "Before and after",
+    resume: "Resume", pause: "Pause", stop: "Stop", browse: "Browse…", reset: "Reset",
+  });
+  const percent = $derived(new Intl.NumberFormat($language, { style: "percent", maximumFractionDigits: 2 }).format);
+  let preview = $state<{ prayer: string; track: Track; paused: boolean } | null>(null);
   let previewError = $state("");
+  let disposed = false;
 
-  function getPreviewActionLabel(prayer: string): string {
-    if (previewingPrayer !== prayer) return "Preview";
-    return previewPaused ? "Resume" : "Pause";
-  }
-
-  function isPreviewing(prayer: string): boolean {
-    return previewingPrayer === prayer;
-  }
-
-  function defaultSoundLabel(prayer: string): string {
+  function defaultSoundLabel(prayer: string) {
+    if (isArabic) {
+      if (prayer === "qiyam") return "المنبّه الافتراضي";
+      return prayer === "fajr" ? "أذان الفجر الافتراضي" : "الأذان الافتراضي";
+    }
     if (prayer === "qiyam") return "Default Classic Alarm";
     return prayer === "fajr" ? "Default Fajr Adhan" : "Default Standard Adhan";
   }
 
-  async function togglePreview(prayer: string) {
+  async function chooseSound(prayer: string, track: Track) {
     if (!config) return;
-    if (previewBusy || reminderPreviewBusy) return;
-    previewBusy = true;
     previewError = "";
-
     try {
-      if (previewingPrayer === prayer) {
-        if (previewPaused) {
-          await invoke("resume_audio");
-          previewPaused = false;
-        } else {
-          await invoke("pause_audio");
-          previewPaused = true;
-        }
-        return;
-      }
-
-      // Stop any currently playing preview before switching prayers.
-      await invoke("stop_audio").catch(() => {});
-      previewingReminderPrayer = null;
-
-      const settings = config.reminders[prayer];
-      const audio = {
-        customPath: settings?.custom_sound ?? null,
-        volume: config.audio.global_volume,
-        prayerVolume: settings.volume,
-      };
-      if (prayer === "qiyam") await invoke("play_reminder_sound", audio);
-      else await invoke("play_adhan", { ...audio, isFajr: prayer === "fajr" });
-
-      previewingPrayer = prayer;
-      previewPaused = false;
-    } catch (e) {
-      previewError = `Audio preview failed: ${String(e)}`;
-      previewingPrayer = null;
-      previewPaused = false;
-    } finally {
-      previewBusy = false;
+      const path = await openDialog();
+      if (!path || disposed) return;
+      const custom = track === "adhan"
+        ? await invoke<string | null>("resolve_adhan_file", { prayer, path })
+        : path;
+      if (disposed) return;
+      setSound(prayer, track, custom);
+      if (track === "adhan" && custom === null) bundledFajrNotice = prayer;
+    } catch (error) {
+      previewError = "Could not select audio. " + error;
     }
   }
 
-  async function stopPreview() {
-    if (previewBusy) return;
-    previewBusy = true;
+  function setSound(prayer: string, track: Track, path: string | null) {
+    if (!config) return;
+    if (preview?.prayer === prayer && preview.track === track) void stopPreview();
+    if (track === "adhan") bundledFajrNotice = null;
+    config.reminders[prayer][track === "adhan" ? "custom_sound" : "custom_reminder_sound"] = path;
+  }
 
+  async function stopPreview() {
+    if (!preview) return;
+    preview = null;
     try {
       await invoke("stop_audio");
-    } catch (e) {
-      previewError = `Failed to stop preview: ${String(e)}`;
+    } catch (error) {
+      previewError = "Could not stop audio. " + error;
+    }
+  }
+
+  async function togglePreview(prayer: string, track: Track) {
+    if (!config) return;
+    previewError = "";
+    if (preview?.prayer === prayer && preview.track === track) {
+      const playing = preview;
+      try {
+        await invoke(playing.paused ? "resume_audio" : "pause_audio");
+        playing.paused = !playing.paused;
+      } catch (error) {
+        previewError = "Could not control audio. " + error;
+      }
+      return;
+    }
+    const settings = config.reminders[prayer];
+    const adhan = track === "adhan" && prayer !== "qiyam";
+    preview = { prayer, track, paused: false };
+    const playing = preview;
+    try {
+      await invoke(adhan ? "play_adhan" : "play_reminder_sound", {
+        customPath: track === "adhan" ? settings.custom_sound : settings.custom_reminder_sound,
+        isFajr: prayer === "fajr",
+        volume: config.audio.global_volume,
+        prayerVolume: settings.volume,
+        waitForEnd: true,
+      });
+    } catch (error) {
+      if (preview === playing) previewError = "Audio preview failed. " + error;
     } finally {
-      previewingPrayer = null;
-      previewPaused = false;
-      previewBusy = false;
+      // A replaced clip may finish after the new preview has started.
+      if (preview === playing) preview = null;
     }
   }
 
   $effect(() => {
-    if (!config || !previewingPrayer) return;
-    const currentSettings = config.reminders[previewingPrayer];
-    if (!currentSettings?.play_adhan) {
+    if (!preview) return;
+    const settings = config?.reminders[preview.prayer];
+    if (activeTab !== "reminders" || selectedPrayer !== preview.prayer ||
+        !settings?.enabled || (preview.track === "adhan" && !settings.play_adhan)) {
       void stopPreview();
     }
   });
 
-  let previewingReminderPrayer = $state<string | null>(null);
-  let reminderPreviewBusy = $state(false);
-  let reminderPreviewError = $state("");
-
-  function isPreviewingReminder(prayer: string): boolean {
-    return previewingReminderPrayer === prayer;
-  }
-
-  async function toggleReminderPreview(prayer: string) {
-    if (!config) return;
-    if (reminderPreviewBusy || previewBusy) return;
-    reminderPreviewBusy = true;
-    reminderPreviewError = "";
-
-    try {
-      if (previewingReminderPrayer === prayer) {
-        await invoke("stop_audio").catch(() => {});
-        previewingReminderPrayer = null;
-        return;
-      }
-
-      // Stop any currently playing preview before switching.
-      await invoke("stop_audio").catch(() => {});
-      previewingPrayer = null;
-      previewPaused = false;
-
-      const settings = config.reminders[prayer];
-      await invoke("play_reminder_sound", {
-        customPath: settings?.custom_reminder_sound ?? null,
-        volume: config.audio.global_volume,
-        prayerVolume: settings.volume,
-      });
-
-      previewingReminderPrayer = prayer;
-    } catch (e) {
-      reminderPreviewError = `Reminder preview failed: ${String(e)}`;
-      previewingReminderPrayer = null;
-    } finally {
-      reminderPreviewBusy = false;
-    }
-  }
-
-  async function stopReminderPreview() {
-    if (reminderPreviewBusy) return;
-    reminderPreviewBusy = true;
-    try {
-      await invoke("stop_audio");
-    } catch (e) {
-      reminderPreviewError = `Failed to stop: ${String(e)}`;
-    } finally {
-      previewingReminderPrayer = null;
-      reminderPreviewBusy = false;
-    }
-  }
-
   onMount(() => {
+    const prayer = page.url.searchParams.get("prayer");
+    if (prayer && prayerOrder.includes(prayer)) {
+      selectedPrayer = prayer;
+      activeTab = "reminders";
+    }
     void loadConfig();
     return theme.subscribe((current) => {
       if (config && baseline && config.appearance.theme === baseline.appearance.theme) {
@@ -435,9 +401,8 @@
   });
   onDestroy(() => {
     clearTimeout(saveStatusTimer);
-    if (previewingPrayer || previewingReminderPrayer) {
-      invoke("stop_audio").catch(() => {});
-    }
+    disposed = true;
+    void stopPreview();
   });
 </script>
 
@@ -465,7 +430,7 @@
         {#if saveStatus}
           <span
             role="status"
-            class="{saveFailed ? 'text-red-400' : 'text-green-400'} text-sm font-medium px-3 py-1 rounded-full border border-green-500/30"
+            class="save-status" class:failed={saveFailed}
             transition:fade>{saveStatus}</span
           >
         {/if}
@@ -502,7 +467,13 @@
       >
         <p role="status" class="text-[var(--text-muted)]">Loading settings…</p>
       </div>
-    {:else if config}
+    {:else if !config}
+      <button type="button" class="action-btn self-start" onclick={() => {
+        loading = true;
+        saveStatus = "";
+        void loadConfig();
+      }}>{$t("retry")}</button>
+    {:else}
       <div
         inert={saving}
         class="glass-card overflow-hidden flex flex-col md:flex-row flex-1 min-h-0"
@@ -518,7 +489,8 @@
               tab
                 ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold border border-[var(--accent-border)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-main)] hover:bg-[var(--text-main)]/5 border border-transparent'}"
-              onclick={() => (activeTab = tab)}
+              aria-pressed={activeTab === tab}
+              onclick={() => selectTab(tab)}
             >
               <div
                 class="w-1.5 h-1.5 rounded-full transition-colors {activeTab ===
@@ -533,7 +505,8 @@
 
         <!-- Content Area -->
         <div
-          class="flex-1 min-h-0 p-3 sm:p-4 md:p-6 lg:p-7 bg-transparent overflow-y-auto"
+          bind:this={content}
+          class="flex-1 min-w-0 min-h-0 p-3 sm:p-4 md:p-6 bg-transparent overflow-y-auto"
         >
           {#if activeTab === "location"}
             <div in:fade={{ duration: 200 }}>
@@ -589,7 +562,7 @@
                       </button>
                       <button
                         type="button"
-                        class="text-[var(--text-main)]/30 hover:text-red-500 p-2 transition opacity-70 md:opacity-0 md:group-hover:opacity-100"
+                        class="text-[var(--text-main)]/30 hover:text-red-500 p-2 transition opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100"
                         onclick={() => removeLocation(i)}
                         aria-label="Remove location"
                         title="Remove Location"
@@ -619,6 +592,7 @@
                   id="city-search"
                   type="text"
                   bind:value={searchQuery}
+                  oninput={resetSearch}
                   placeholder="Search city (e.g. London, Mecca)..."
                   class="flex-1 bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-4 py-3 text-[var(--text-main)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] transition focus:bg-[var(--text-main)]/5"
                   onkeydown={(e) => e.key === "Enter" && searchCity()}
@@ -626,13 +600,14 @@
                 <button
                   type="button"
                   onclick={searchCity}
-                  disabled={searching || searchQuery.length < 3}
+                  disabled={searching || searchQuery.trim().length < 3}
                   class="bg-[var(--accent)] hover:bg-[var(--accent-strong)] text-[var(--on-accent)] disabled:opacity-50 px-6 py-2 rounded-lg transition font-medium min-w-[100px] w-full sm:w-auto"
                 >
                   {searching ? "..." : "Search"}
                 </button>
               </div>
 
+              {#if searchMessage}<p role="status">{searchMessage}</p>{/if}
               {#if searchResults.length > 0}
                 <div
                   class="bg-[var(--surface-bg)] rounded-xl overflow-hidden border border-[var(--glass-border)] max-h-60 overflow-y-auto shadow-xl"
@@ -780,344 +755,105 @@
               </div>
             </div>
           {:else if activeTab === "reminders"}
-            <div in:fade={{ duration: 200 }}>
-              <h2 class="text-xl font-bold mb-2">Prayer Reminders</h2>
-              <p class="text-[var(--text-muted)] mb-6">
-                Configure notifications and sounds for each prayer.
-              </p>
-              {#if previewError}
-                <p
-                  class="mb-4 text-sm font-medium text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2"
-                >
-                  {previewError}
-                </p>
-              {/if}
-
-              <div class="space-y-5">
-                {#each prayerOrder.filter((p) => p in config!.reminders) as prayer}
-                  {@const settings = config!.reminders[prayer]}
-                  <div
-                    class="bg-[var(--glass-bg)] rounded-2xl border border-[var(--glass-border)] overflow-hidden transition hover:bg-[var(--text-main)]/5"
-                  >
-                    <button
-                      type="button"
-                      class="w-full px-5 py-4 lg:px-6 lg:py-5 flex items-center justify-between bg-transparent"
-                      onclick={() => (settings.enabled = !settings.enabled)}
-                    >
-                      <span
-                        class="capitalize font-bold text-lg flex items-center gap-2 text-[var(--text-main)]"
-                      >
-                        {prayer === "qiyam" ? $t("qiyam") : prayer}
-                      </span>
-                      <div
-                        class="relative inline-flex items-center pointer-events-none"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={settings.enabled}
-                          tabindex="-1"
-                          class="sr-only peer"
-                        />
-                        <div
-                          class="w-11 h-6 bg-[var(--text-main)]/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[var(--accent)]"
-                        ></div>
-                      </div>
-                    </button>
-
-                    {#if settings.enabled}
-                      <div
-                        class="p-4 lg:p-6 space-y-4 lg:space-y-5 border-t border-[var(--glass-border)] bg-[var(--text-main)]/5"
-                        transition:fade
-                      >
-                        <div class="grid gap-4 lg:gap-5">
-                          <!-- Before Reminder -->
-                          <div
-                            class="settings-reminder-panel"
-                          >
-                            <div class="min-w-0">
-                              <label
-                                class="block"
-                                for={`reminder-before-${prayer}`}
-                              >
-                                <span
-                                  class="block text-sm font-semibold text-[var(--text-main)] mb-1"
-                                  >Before Prayer (Minutes)</span
-                                >
-                                <span class="block text-xs text-[var(--text-muted)] mb-3">
-                                  Show a reminder before the prayer time.
-                                </span>
-                                <input
-                                  id={`reminder-before-${prayer}`}
-                                  type="number"
-                                  bind:value={settings.minutes_before}
-                                  min="1"
-                                  max="60"
-                                  disabled={!settings.before_enabled}
-                                  class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-[var(--accent)] outline-none"
-                                />
-                              </label>
-                            </div>
-                            <div class="settings-reminder-options">
-                              <label
-                                class="settings-toggle-row"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={settings.before_enabled}
-                                  onchange={(event) => togglePhase(settings, "before", event.currentTarget.checked)}
-                                  class="accent-[var(--accent)] w-4 h-4 rounded"
-                                />
-                                <span class="text-sm">Enable Before Reminder</span>
-                              </label>
-                              <label
-                                class="settings-toggle-row"
-                              >
-                                <input
-                                  type="checkbox"
-                                  bind:checked={settings.play_sound_before}
-                                  disabled={!settings.before_enabled}
-                                  class="accent-[var(--accent)] w-4 h-4 rounded"
-                                />
-                                <span class="text-sm">Play Alert Sound (Beep)</span>
-                              </label>
-                            </div>
-                          </div>
-
-                          <!-- On Time Reminder -->
-                          <div
-                            class="settings-reminder-panel"
-                          >
-                            <div class="min-w-0">
-                              <span
-                                class="block text-sm font-semibold text-[var(--text-main)] mb-1"
-                                >{prayer === "qiyam" ? "At Qiyam start" : "On Time (Adhan)"}</span
-                              >
-                              <span class="block text-xs text-[var(--text-muted)]"
-                                >Audio file options below when enabled</span
-                              >
-                            </div>
-                            <div class="settings-reminder-options">
-                              <label
-                                class="settings-toggle-row"
-                              >
-                                <input
-                                  type="checkbox"
-                                  bind:checked={settings.show_notification}
-                                  class="accent-[var(--accent)] w-4 h-4 rounded"
-                                />
-                                <span class="text-sm">Show notifications for all enabled phases</span>
-                              </label>
-                              <label
-                                class="settings-toggle-row"
-                              >
-                                <input
-                                  type="checkbox"
-                                  bind:checked={settings.play_adhan}
-                                  class="accent-[var(--accent)] w-4 h-4 rounded"
-                                />
-                                <span class="text-sm">{prayer === "qiyam" ? "Play reminder sound" : "Play Audio (Adhan)"}</span>
-                              </label>
-                              <label class="px-0.5">
-                                <span
-                                  class="flex justify-between text-sm mb-1.5"
-                                >
-                                  <span class="text-[var(--text-muted)]"
-                                    >Prayer volume</span
-                                  >
-                                  <span
-                                    class="font-mono text-[var(--text-muted)]"
-                                    >{Math.round(settings.volume * 100)}%</span
-                                  >
-                                </span>
-                                <input
-                                  type="range"
-                                  min="0"
-                                  max="1"
-                                  step="0.05"
-                                  bind:value={settings.volume}
-                                  aria-label="Volume for {prayer} reminders"
-                                  class="w-full accent-[var(--accent)] h-2 bg-[var(--text-main)]/10 rounded-lg appearance-none cursor-pointer"
-                                />
-                              </label>
-                            </div>
-                          </div>
-
-                          <!-- After Reminder -->
-                          <div
-                            class="settings-reminder-panel"
-                          >
-                            <div class="min-w-0">
-                              <label
-                                class="block"
-                                for={`reminder-after-${prayer}`}
-                              >
-                                <span
-                                  class="block text-sm font-semibold text-[var(--text-main)] mb-1"
-                                  >After Prayer (Minutes)</span
-                                >
-                                <span class="block text-xs text-[var(--text-muted)] mb-3">
-                                  Show one reminder this many minutes after the prayer.
-                                </span>
-                                <input
-                                  id={`reminder-after-${prayer}`}
-                                  type="number"
-                                  bind:value={settings.minutes_after}
-                                  min="1"
-                                  max="60"
-                                  disabled={!settings.after_enabled}
-                                  class="w-full bg-[var(--glass-bg)] border border-[var(--glass-border)] rounded-lg px-3 py-2.5 text-[var(--text-main)] focus:border-[var(--accent)] outline-none"
-                                />
-                              </label>
-                            </div>
-                            <div class="settings-reminder-options">
-                              <label
-                                class="settings-toggle-row"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={settings.after_enabled}
-                                  onchange={(event) => togglePhase(settings, "after", event.currentTarget.checked)}
-                                  class="accent-[var(--accent)] w-4 h-4 rounded"
-                                />
-                                <span class="text-sm">Enable After Reminder</span>
-                              </label>
-                              <label
-                                class="settings-toggle-row"
-                              >
-                                <input
-                                  type="checkbox"
-                                  bind:checked={settings.play_sound_after}
-                                  disabled={!settings.after_enabled}
-                                  class="accent-[var(--accent)] w-4 h-4 rounded"
-                                />
-                                <span class="text-sm">Play Alert Sound (Beep)</span>
-                              </label>
-                            </div>
-                          </div>
-                        </div>
-
-                        <!-- Reminder Beep Sound File (for before/after) -->
-                        {#if reminderPreviewError}
-                          <p class="text-sm font-medium text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
-                            {reminderPreviewError}
-                          </p>
-                        {/if}
-                        <div
-                          class="settings-sound-panel border-amber-500/20"
-                          transition:fade
-                        >
-                          <div class="flex-1 min-w-0">
-                            <div class="text-xs text-amber-400/80 uppercase tracking-wider mb-1 font-semibold">
-                              Reminder Sound File
-                            </div>
-                            <div
-                              class="truncate text-sm font-mono text-[var(--text-main)] bg-[var(--text-main)]/5 p-2 rounded border border-[var(--glass-border)]"
-                              title={settings.custom_reminder_sound || "Default Classic Alarm"}
-                            >
-                              {settings.custom_reminder_sound
-                                ? settings.custom_reminder_sound.split(/[\\/]/).pop()
-                                : "Default Classic Alarm"}
-                            </div>
-                          </div>
-                          <div class="settings-action-row">
-                            <button
-                              type="button"
-                              class="px-4 py-2 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 rounded-lg text-sm transition font-medium border border-amber-500/20 w-full sm:w-auto text-center"
-                              onclick={() => toggleReminderPreview(prayer)}
-                              disabled={reminderPreviewBusy}
-                            >{isPreviewingReminder(prayer) ? "Stop" : "Preview"}</button>
-                            <button
-                              type="button"
-                              class="px-4 py-2 bg-[var(--text-main)]/5 hover:bg-[var(--text-main)]/10 text-[var(--text-main)] rounded-lg text-sm transition font-medium border border-[var(--glass-border)] w-full sm:w-auto text-center"
-                              onclick={() => selectReminderFile(prayer)}
-                            >Browse...</button>
-                            {#if settings.custom_reminder_sound}
-                              <button
-                                type="button"
-                                class="px-4 py-2 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-lg text-sm transition font-medium border border-red-500/20 w-full sm:w-auto text-center"
-                                onclick={() => clearReminderFile(prayer)}
-                              >Reset</button>
-                            {/if}
-                            {#if isPreviewingReminder(prayer)}
-                              <span class="px-3 py-2 text-xs font-semibold rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 w-full sm:w-auto text-center">
-                                Preview playing
-                              </span>
-                            {/if}
-                          </div>
-                        </div>
-
-                        {#if settings.play_adhan}
-                          <div
-                            class="settings-sound-panel"
-                            transition:fade
-                          >
-                            <div class="flex-1 min-w-0">
-                              <div
-                                class="text-xs text-[var(--text-muted)] uppercase tracking-wider mb-1 font-semibold"
-                              >
-                                Custom Sound File
-                              </div>
-                              <div
-                                class="truncate text-sm font-mono text-[var(--text-main)] bg-[var(--text-main)]/5 p-2 rounded border border-[var(--glass-border)]"
-                                title={settings.custom_sound || defaultSoundLabel(prayer)}
-                              >
-                                {settings.custom_sound
-                                  ? settings.custom_sound.split(/[\\/]/).pop()
-                                  : defaultSoundLabel(prayer)}
-                              </div>
-                              {#if bundledFajrNotice === prayer}
-                                <p class="mt-2 text-xs text-[var(--text-muted)]" role="status">
-                                  The bundled Fajr Adhan is for Fajr. This prayer uses its default sound.
-                                </p>
-                              {/if}
-                            </div>
-                            <div class="settings-action-row">
-                              <button
-                                type="button"
-                                class="px-4 py-2 bg-[var(--accent-soft)] text-[var(--accent)] hover:brightness-125 rounded-lg text-sm transition font-medium border border-[var(--accent-border)] w-full sm:w-auto text-center"
-                                onclick={() => togglePreview(prayer)}
-                                disabled={previewBusy}
-                                >{getPreviewActionLabel(prayer)}</button
-                              >
-                              <button
-                                type="button"
-                                class="px-4 py-2 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 rounded-lg text-sm transition font-medium border border-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed w-full sm:w-auto text-center"
-                                onclick={stopPreview}
-                                disabled={!isPreviewing(prayer) || previewBusy}
-                                >Stop</button
-                              >
-                              <button
-                                type="button"
-                                class="px-4 py-2 bg-[var(--text-main)]/5 hover:bg-[var(--text-main)]/10 text-[var(--text-main)] rounded-lg text-sm transition font-medium border border-[var(--glass-border)] w-full sm:w-auto text-center"
-                                onclick={() => selectAdhanFile(prayer)}
-                                >Browse...</button
-                              >
-                              {#if settings.custom_sound}
-                                <button
-                                  type="button"
-                                  class="px-4 py-2 bg-red-500/10 text-red-400 hover:bg-red-500/20 rounded-lg text-sm transition font-medium border border-red-500/20 w-full sm:w-auto text-center"
-                                  onclick={() => clearAdhanFile(prayer)}
-                                  >Reset</button
-                                >
-                              {/if}
-                              {#if isPreviewing(prayer)}
-                                <span
-                                  class="px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 w-full sm:w-auto text-center"
-                                >
-                                  {previewPaused
-                                    ? "Preview paused"
-                                    : "Preview playing"}
-                                </span>
-                              {/if}
-                            </div>
-                          </div>
-                        {/if}
-                      </div>
-                    {/if}
-                  </div>
+            {@const prayer = selectedPrayer}
+            {@const settings = config.reminders[prayer]}
+            <section class="reminder-editor">
+              <div class="prayer-picker" role="group" aria-label={$t("reminders")}>
+                {#each prayerOrder.filter((key) => config!.reminders[key]) as key}
+                  <button type="button" aria-pressed={prayer === key} onclick={() => {
+                    selectedPrayer = key;
+                    previewError = "";
+                  }}>
+                    {prayerLabel(key)}
+                  </button>
                 {/each}
               </div>
-            </div>
+              {#if settings}
+                <div class="editor-title">
+                  <h2>{prayerLabel(prayer)}</h2>
+                  <label class="switch">
+                    <input type="checkbox" role="switch" bind:checked={settings.enabled} />
+                    {$t("reminders")}
+                  </label>
+                </div>
+                {#if settings.enabled}
+                  <label class="notification-option">
+                    <input type="checkbox" bind:checked={settings.show_notification} />
+                    {isArabic ? "إظهار إشعار لكل تذكير مفعّل" : "Show notifications for all enabled phases"}
+                  </label>
+                  <div class="phases">
+                    {#each ["before", "onTime", "after"] as phase}
+                      {#if phase === "onTime"}
+                        <div class="phase">
+                          <strong>{isArabic ? "في الموعد" : "On time"}</strong>
+                          <label>
+                            <input type="checkbox" bind:checked={settings.play_adhan} />
+                            {prayer === "qiyam" ? copy.sound : copy.adhan}
+                          </label>
+                        </div>
+                      {:else}
+                        {@const before = phase === "before"}
+                        {@const enabled = before ? settings.before_enabled : settings.after_enabled}
+                        {@const label = before ? copy.before : copy.after}
+                        <div class="phase">
+                          <label>
+                            <input type="checkbox" checked={enabled}
+                              onchange={(event) => togglePhase(prayer, before ? "before" : "after", event.currentTarget.checked)} />
+                            <strong>{label}</strong>
+                          </label>
+                          <label class="minutes">
+                            <input id={"reminder-" + phase + "-" + prayer} type="number" min="1" max="60"
+                              aria-label={label + " (" + copy.minutes + ")"}
+                              bind:value={settings[before ? "minutes_before" : "minutes_after"]} disabled={!enabled} />
+                            {copy.minutes}
+                          </label>
+                          <label>
+                            <input type="checkbox" aria-label={label + " · " + copy.sound} bind:checked={settings[before ? "play_sound_before" : "play_sound_after"]} disabled={!enabled} />
+                            {copy.sound}
+                          </label>
+                        </div>
+                      {/if}
+                    {/each}
+                  </div>
+
+                  <div class="levels">
+                    <label>{copy.master} <bdi>{percent(config.audio.global_volume)}</bdi>
+                      <input type="range" min="0" max="1" step="0.05" bind:value={config.audio.global_volume} aria-label={copy.master} oninput={stopPreview} />
+                    </label>
+                    <label>{copy.volume} <bdi>{percent(settings.volume)}</bdi>
+                      <input type="range" min="0" max="1" step="0.05" bind:value={settings.volume} aria-label={isArabic ? copy.volume : "Volume for " + prayer + " reminders"} oninput={stopPreview} />
+                    </label>
+                    <div>{copy.output}<strong>{percent(config.audio.global_volume * settings.volume)}</strong></div>
+                  </div>
+
+                  {#each tracks as track}
+                    {#if track === "reminder" || settings.play_adhan}
+                      {@const path = track === "adhan" ? settings.custom_sound : settings.custom_reminder_sound}
+                      {@const playing = preview?.prayer === prayer && preview.track === track}
+                      <div class="sound">
+                        <div>
+                          <strong>{track === "reminder" ? copy.alert : prayer === "qiyam" ? $t("qiyam") : copy.adhan}</strong>
+                          <p title={path ?? ""}>{path?.split(/[\\/]/).pop() ||
+                            defaultSoundLabel(track === "reminder" ? "qiyam" : prayer)}</p>
+                        </div>
+                        <div class="actions">
+                          <button type="button" onclick={() => togglePreview(prayer, track)}>
+                            {playing ? preview?.paused ? copy.resume : copy.pause : $t("preview")}
+                          </button>
+                          {#if playing}<button type="button" onclick={stopPreview}>{copy.stop}</button>{/if}
+                          <button type="button" onclick={() => chooseSound(prayer, track)}>{copy.browse}</button>
+                          {#if path}<button type="button" onclick={() => setSound(prayer, track, null)}>{copy.reset}</button>{/if}
+                        </div>
+                      </div>
+                    {/if}
+                  {/each}
+                  {#if bundledFajrNotice === prayer}
+                    <p role="status">The bundled Fajr Adhan is for Fajr. This prayer uses its default sound.</p>
+                  {/if}
+                {/if}
+                {#if previewError}<p class="failed" role="alert">{previewError}</p>{/if}
+              {/if}
+            </section>
           {:else if activeTab === "appearance"}
             <div in:fade={{ duration: 200 }} class="space-y-8">
               <LanguagePicker bind:selected={selectedLanguage} />
@@ -1316,8 +1052,8 @@
                         checked={!!config.locations[config.current_location_index]
                           .hijri_auto_align}
                         onchange={(e) => {
-                          const loc =
-                            config.locations[config.current_location_index];
+                          if (!config) return;
+                          const loc = config.locations[config.current_location_index];
                           if (loc)
                             loc.hijri_auto_align = (
                               e.currentTarget as HTMLInputElement
@@ -1441,73 +1177,68 @@
     display: none;
   }
 
-  .settings-reminder-panel {
-    display: grid;
-    gap: 1rem;
-    padding: 1rem;
-    border-radius: 1rem;
-    border: 1px solid var(--glass-border);
-    background: color-mix(in srgb, var(--text-main) 6%, transparent);
+  .save-status { font-size: .9rem; color: var(--accent); overflow-wrap: anywhere; }
+  .failed { color: var(--danger); }
+  .reminder-editor { container-type: inline-size; font-size: .9rem; }
+  .reminder-editor label, .editor-title, .actions, .sound, .prayer-picker {
+    display: flex; align-items: center; gap: .625rem;
   }
-
-  .settings-reminder-options {
-    display: grid;
-    gap: 0.75rem;
-    align-content: start;
+  .editor-title, .sound { justify-content: space-between; gap: 1rem; }
+  .editor-title { margin: 1.25rem 0 .65rem; }
+  .editor-title h2 { text-transform: capitalize; font-size: 1.5rem; font-weight: 650; }
+  .reminder-editor input, .reminder-editor button, .reminder-editor label { cursor: pointer; }
+  .reminder-editor input { accent-color: var(--accent); }
+  .reminder-editor input[type="checkbox"] { width: 1.05rem; height: 1.05rem; }
+  .reminder-editor .switch input {
+    appearance: none; width: 2.4rem; height: 1.375rem; border-radius: 1rem; padding: .1875rem;
+    background: var(--text-muted); transition: background-color 120ms ease;
   }
-
-  .settings-toggle-row {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    cursor: pointer;
-    padding: 0.75rem;
-    border-radius: 0.875rem;
-    color: var(--text-main);
-    transition: background-color 150ms ease;
+  .switch input::before {
+    content: ""; display: block; background: var(--surface-bg); height: 1rem; width: 1rem; border-radius: 50%;
   }
-
-  .settings-toggle-row:hover {
-    background: color-mix(in srgb, var(--text-main) 6%, transparent);
+  .reminder-editor .switch input:checked { background: var(--accent); }
+  .switch input:checked::before { margin-inline-start: auto; }
+  .prayer-picker { flex-wrap: wrap; gap: .3rem; }
+  .prayer-picker button, .actions button {
+    background: var(--surface-raised); color: var(--text-main); font-weight: 550;
+    border-radius: .55rem; padding: .5rem .75rem; border: 1px solid transparent;
   }
-
-  .settings-sound-panel {
-    display: grid;
-    gap: 1rem;
-    padding: 1rem;
-    border-radius: 1rem;
-    border: 1px solid var(--glass-border);
-    background: var(--glass-bg);
+  .prayer-picker button { flex: auto; text-transform: capitalize; padding-inline: .55rem; }
+  .prayer-picker button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+  .actions button:first-child { color: var(--accent); background: var(--accent-soft); }
+  .reminder-editor button:hover { border-color: var(--accent); }
+  .notification-option { margin-bottom: 1rem; }
+  .phases { padding: .25rem 1rem; background: var(--surface-raised); border-radius: .875rem; }
+  .phase { display: grid; grid-template-columns: 1fr 1fr minmax(6rem, auto); align-items: center; gap: .5rem; min-height: 3.35rem; }
+  .phase + .phase, .sound { border-top: 1px solid var(--hairline); }
+  .phase > label:last-child { grid-column: 3; }
+  .phase > strong { padding-inline-start: 1.675rem; }
+  .minutes, .phase label:has(:disabled), .sound p, .levels div { color: var(--text-muted); }
+  .minutes input {
+    width: 4.5rem; background: var(--surface-bg); padding: .35rem .6rem; border-radius: .5rem;
+    color: var(--text-main); border: 1px solid var(--glass-border); cursor: text;
   }
-
-  .settings-action-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    align-items: flex-start;
+  .minutes input:disabled { color: var(--text-muted); cursor: default; }
+  .levels { display: grid; grid-template-columns: 1fr 1fr auto; gap: 1.5rem; margin-block: 1.3rem; font-variant-numeric: tabular-nums; }
+  .levels label { display: grid; grid-template-columns: 1fr auto; font-weight: 550; }
+  .levels input { grid-column: 1/-1; width: 100%; min-width: 0; }
+  .levels div { text-align: end; }
+  .levels strong { display: block; font-size: 1.25rem; color: var(--accent); }
+  .sound { padding: .875rem 0; flex-wrap: wrap; }
+  .sound > div:first-child { min-width: 0; flex: 1 1 10rem; }
+  .sound p { margin-top: .125rem; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: .85rem; }
+  .actions { flex-wrap: wrap; gap: .4rem; }
+  @container (max-width: 32rem) {
+    .levels { grid-template-columns: 1fr 1fr; gap: .7rem; }
+    .levels div { grid-column: 1/-1; display: flex; justify-content: space-between; align-items: center; }
+    .phase { grid-template-columns: 1fr auto auto; }
+    .phases { padding-inline: .6rem; }
+    .phase > strong { padding: 0; }
   }
-
-  @media (min-width: 1024px) {
-    .settings-reminder-panel {
-      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.9fr);
-      align-items: end;
-      padding: 1.125rem 1.25rem;
-    }
-
-    .settings-sound-panel {
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-      padding: 1.125rem 1.25rem;
-    }
-
-    .settings-action-row {
-      justify-content: flex-end;
-    }
-  }
-
-  @media (max-height: 760px) {
-    .settings-shell {
-      padding-bottom: 0.75rem;
-    }
+  @container (max-width: 23rem) {
+    .phase { grid-template-columns: 1fr auto; padding-block: .5rem; }
+    .phase > label:last-child { grid-column: 2; }
+    .minutes { grid-column: 1; grid-row: 2; }
+    .levels { grid-template-columns: 1fr; }
   }
 </style>
