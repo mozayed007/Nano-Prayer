@@ -72,6 +72,7 @@ pub extern service NativeWin {
     fn image_info(path: [u8]) -> u64 = "npw_image_info"
     fn image_pixels(path: [u8], mut out: [u8]) -> i32 = "npw_image_pixels"
     fn asset_resolve(name: [u8], mut out: [u8]) -> i32 = "npw_asset_resolve"
+    fn trim_memory() -> i32 = "npw_trim_memory"
 }
 
 // ---------------------------------------------------------------------------
@@ -396,4 +397,9 @@ pub fn pick_audio_file() -> str needs { NativeWin } {
     let g = n.to_u64()
     let count = if g < cap { g } else { cap }
     std.text.from_utf8_lossy(std.buf.slice_u8(data, 0u64, count))
+}
+
+/// Asks Windows to trim cold pages from the process working set.
+pub fn trim_memory() needs { NativeWin } {
+    let _ = NativeWin.trim_memory()
 }

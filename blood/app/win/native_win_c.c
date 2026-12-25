@@ -1462,3 +1462,14 @@ int npw_asset_resolve(const uint8_t* name, size_t name_len, uint8_t* out, size_t
     if (n <= 0) return 0;
     return n;
 }
+
+// ---------------------------------------------------------------------------
+// Memory trimming
+// ---------------------------------------------------------------------------
+
+// Requests Windows to trim cold pages (D3D12 shader compiler, WIC, startup
+// pages) from the process working set. Safe to call after initial render and
+// when minimizing to the system tray.
+int npw_trim_memory(void) {
+    return SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1) ? 1 : 0;
+}

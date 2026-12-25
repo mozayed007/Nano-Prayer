@@ -1,0 +1,145 @@
+name: Blood Cross-Platform Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.22)"
+        required: true
+        default: "0.1.22"
+      release_tag:
+        description: "Optional GitHub release tag to upload assets to (e.g. v0.1.22)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build Blood (macOS arm64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.19 (macOS arm64)
+        run: |
+          mkdir -p "$HOME/.blood-ci"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-macos-arm64.tar.gz" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood-ci"
+          BLOOD_BIN="$(find "$HOME/.blood-ci" -name blood -type f | head -n 1)"
+          BLOOD_DIR="$(dirname "$BLOOD_BIN")"
+          echo "$BLOOD_DIR" >> "$GITHUB_PATH"
+          chmod +x "$BLOOD_BIN"
+          "$BLOOD_BIN" --version
+
+      - name: Fetch, test, check, and build Blood app
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood test
+          blood check app/main.blood --all-errors
+          mkdir -p dist
+          blood build nanoprayer.app.main --release -o dist/nanoprayer
+
+      - name: Package macOS .app bundle and tarball
+        working-directory: blood
+        env:
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          APP="dist/NanoPrayer.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp dist/nanoprayer "$APP/Contents/MacOS/nanoprayer"
+          chmod +x "$APP/Contents/MacOS/nanoprayer"
+          cp assets/adhan.mp3 assets/adhan_fajr.mp3 assets/classic_alarm.mp3 assets/banner.png assets/icon.png "$APP/Contents/Resources/"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>NanoPrayer</string>
+            <key>CFBundleDisplayName</key><string>NanoPrayer</string>
+            <key>CFBundleIdentifier</key><string>com.mozayed.nanoprayer</string>
+            <key>CFBundleVersion</key><string>${APP_VERSION}</string>
+            <key>CFBundleShortVersionString</key><string>${APP_VERSION}</string>
+            <key>CFBundleExecutable</key><string>nanoprayer</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          OUT="NanoPrayer_v${APP_VERSION}_blood_macos_arm64.tar.gz"
+          tar -C dist -czf "dist/$OUT" NanoPrayer.app
+          shasum -a 256 "dist/$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blood-macos-arm64
+          path: blood/dist/NanoPrayer_v*_blood_macos_arm64.tar.gz
+
+      - name: Upload to GitHub release (if requested)
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          gh release upload "$TAG" "blood/dist/NanoPrayer_v${APP_VERSION}_blood_macos_arm64.tar.gz" --clobber
+
+  build-linux:
+    name: Build Blood (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux desktop dev libraries and Blood 0.0.19
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libpng-dev libdbus-1-dev
+          mkdir -p "$HOME/.blood-ci"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood-ci"
+          BLOOD_BIN="$(find "$HOME/.blood-ci" -name blood -type f | head -n 1)"
+          BLOOD_DIR="$(dirname "$BLOOD_BIN")"
+          echo "$BLOOD_DIR" >> "$GITHUB_PATH"
+          chmod +x "$BLOOD_BIN"
+          "$BLOOD_BIN" --version
+
+      - name: Fetch, test, check, and build Blood app
+        working-directory: blood
+        run: |
+          blood pkg fetch
+          blood test
+          blood check app/main.blood --all-errors
+          mkdir -p dist
+          blood build nanoprayer.app.main --release -o dist/nanoprayer
+
+      - name: Package Linux tarball
+        working-directory: blood
+        env:
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          STAGE="dist/NanoPrayer_v${APP_VERSION}_blood_linux_x64"
+          mkdir -p "$STAGE/assets"
+          cp dist/nanoprayer "$STAGE/nanoprayer"
+          chmod +x "$STAGE/nanoprayer"
+          cp assets/adhan.mp3 assets/adhan_fajr.mp3 assets/classic_alarm.mp3 assets/banner.png assets/icon.png "$STAGE/assets/"
+          OUT="NanoPrayer_v${APP_VERSION}_blood_linux_x64.tar.gz"
+          tar -C dist -czf "dist/$OUT" "NanoPrayer_v${APP_VERSION}_blood_linux_x64"
+          sha256sum "dist/$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blood-linux-x64
+          path: blood/dist/NanoPrayer_v*_blood_linux_x64.tar.gz
+
+      - name: Upload to GitHub release (if requested)
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          APP_VERSION: ${{ inputs.version }}
+        run: |
+          gh release upload "$TAG" "blood/dist/NanoPrayer_v${APP_VERSION}_blood_linux_x64.tar.gz" --clobber

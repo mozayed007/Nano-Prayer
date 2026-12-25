@@ -7,8 +7,7 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
-    // Native Windows shim behind app/native_win.blood: MCI audio (winmm), tray
-    // icon (shell32/user32), beep. Nothing third-party; only OS DLLs.
+    // Native OS shims behind app/native_win.blood (npw_* ABI).
     ffi: .Some { value: Ffi {
         symbols: ["npw_*"]
         windows: Link {
@@ -16,6 +15,18 @@ Package {
             include_dirs: ["app/win"]
             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
             libs: ["winmm", "shell32", "user32", "gdi32", "kernel32", "advapi32", "winhttp", "comdlg32", "windowscodecs", "ole32", "uuid"]
+        }
+        macos: Link {
+            c_sources: ["app/mac/native_mac.m"]
+            include_dirs: ["app/mac"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "AVFoundation", "Foundation", "ImageIO", "CoreGraphics", "UniformTypeIdentifiers"]
+        }
+        linux: Link {
+            c_sources: ["app/linux/native_linux_c.c"]
+            include_dirs: ["app/linux"]
+            c_flags: ["-std=c23"]
+            libs: ["pthread", "m", "optional=png"]
         }
     } }
     test_caps: []

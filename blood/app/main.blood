@@ -1024,9 +1024,13 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
         let opened = false
         let clean = true
         let logo_path = nanoprayer.app.native_win.asset_path("icon.png")
-        let banner_path = nanoprayer.app.native_win.asset_path("banner.png")
+        let banner_path = ""
+        let banner_loaded = false
         let icons_done = false
         let icons_alert = false
+        let trimmed_startup = false
+        let prev_hidden = s.window_hidden
+        let prev_alert = s.alert.active
         defer { if !clean { r.abort_turn() } }
         while !r.should_exit() {
             clean = false
@@ -1039,34 +1043,38 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
             let win_theme = if is_light_theme(s) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
             r.sh.window_with(0u64, "NanoPrayer", ui.app.WindowSpec { kind: main_kind, theme: win_theme })
             r.sh.on_close(Msg.WindowClose)
-            let popup_origin: Option<ui.app.Point> = {
-                let dms: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
-                if ui.WindowHost.window_display(r.window_handle(0u64), mut dms) == 1u64 {
-                    let vis = ui.DisplayMetrics.visible_rect(dms[0u64])
-                    let ox = ui.Rect.right(vis) - 450.0
-                    let oy = ui.Rect.bottom(vis) - 290.0
-                    if ox > 0.0f32 && oy > 0.0f32 {
-                        .Some(ui.app.Point.new(ox, oy))
+            if s.alert.active {
+                let popup_origin: Option<ui.app.Point> = {
+                    let dms: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+                    if ui.WindowHost.window_display(r.window_handle(0u64), mut dms) == 1u64 {
+                        let vis = ui.DisplayMetrics.visible_rect(dms[0u64])
+                        let ox = ui.Rect.right(vis) - 450.0
+                        let oy = ui.Rect.bottom(vis) - 290.0
+                        if ox > 0.0f32 && oy > 0.0f32 {
+                            .Some(ui.app.Point.new(ox, oy))
+                        } else {
+                            .None
+                        }
                     } else {
                         .None
                     }
-                } else {
-                    .None
                 }
+                let popup_kind = ui.app.WindowKind.FloatingPanel {
+                    size: ui.app.Size.new(430.0, 270.0)
+                    origin: popup_origin
+                    visible: true
+                    focus: .NonActivating
+                    close: .Hide
+                }
+                r.sh.window_with(1u64, "NanoPrayer Reminder", ui.app.WindowSpec { kind: popup_kind, theme: win_theme })
+                r.sh.on_close(Msg.RespondAlert { action: .Dismiss })
             }
-            let popup_kind = ui.app.WindowKind.FloatingPanel {
-                size: ui.app.Size.new(430.0, 270.0)
-                origin: popup_origin
-                visible: s.alert.active
-                focus: .NonActivating
-                close: .Hide
-            }
-            r.sh.window_with(1u64, "NanoPrayer Reminder", ui.app.WindowSpec { kind: popup_kind, theme: win_theme })
-            r.sh.on_close(Msg.RespondAlert { action: .Dismiss })
             r.sh.every("nano-clock", std.time.seconds(1), Msg.Tick)
             let scale_milli = (s.font_scale * 1000.0f32).round().to_u64()
             let _ = r.with_window(0u64, |mut w| { let _ = w.set_ui_scale(scale_milli) })
-            let _ = r.with_window(1u64, |mut w| { let _ = w.set_ui_scale(scale_milli) })
+            if s.alert.active {
+                let _ = r.with_window(1u64, |mut w| { let _ = w.set_ui_scale(scale_milli) })
+            }
             r.reconcile_windows()
             if !opened {
                 if !r.is_open(0u64) { clean = true; return 2u8 }
@@ -1079,10 +1087,6 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
                         s.logo_img = logo.id
                         s.logo_w = logo.width
                         s.logo_h = logo.height
-                        let banner = nanoprayer.app.art.load_path_info(mut lw.sh, banner_path.clone())
-                        s.banner_img = banner.id
-                        s.banner_w = banner.width
-                        s.banner_h = banner.height
                     }
                 }
             }
@@ -1092,6 +1096,11 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
                     icons_alert = s.alert.active
                 }
             }
+            if (s.window_hidden && !prev_hidden) || (!s.alert.active && prev_alert) {
+                nanoprayer.app.native_win.trim_memory()
+            }
+            prev_hidden = s.window_hidden
+            prev_alert = s.alert.active
             let pump = r.begin_pre_shell()
             loop {
                 match move pump {
@@ -1102,6 +1111,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
                         if !(qp is .Done) {
                             pump = move qp
                             continue
+                        }
+                        if !trimmed_startup {
+                            trimmed_startup = true
+                            nanoprayer.app.native_win.trim_memory()
                         }
                         r.reconcile_wakes()
                         r.begin_post_route()
@@ -1116,6 +1129,16 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
                                 let pal = nanoprayer.app.widgets.palette_for(s)
                                 nanoprayer.app.alert_view.draw(mut lw.session.scene.draft, s, pal)
                             } else {
+                                if !banner_loaded && s.page == .About {
+                                    banner_loaded = true
+                                    if banner_path == "" {
+                                        banner_path = nanoprayer.app.native_win.asset_path("banner.png")
+                                    }
+                                    let banner = nanoprayer.app.art.load_path_info(mut lw.sh, banner_path.clone())
+                                    s.banner_img = banner.id
+                                    s.banner_w = banner.width
+                                    s.banner_h = banner.height
+                                }
                                 draw(s, mut lw.session.scene.draft)
                             }
                         }
