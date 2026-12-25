@@ -35,7 +35,11 @@ jobs:
 
       - name: Fetch, test, check, and build Blood app
         working-directory: blood
+        env:
+          CFLAGS: "-fgnu-inline-asm"
         run: |
+          which cc; cc --version || true
+          which clang; clang --version || true
           blood pkg update
           blood pkg fetch
           blood test
@@ -110,7 +114,11 @@ jobs:
 
       - name: Fetch, test, check, and build Blood app
         working-directory: blood
+        env:
+          CFLAGS: "-fgnu-inline-asm"
         run: |
+          which cc; cc --version || true
+          which clang; clang --version || true
           blood pkg update
           blood pkg fetch
           blood test
