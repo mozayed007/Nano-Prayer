@@ -1,0 +1,228 @@
+namespace nanoprayer.statistics
+
+priv fn date(y: i32, m: u8, d: u8) -> nanoprayer.calendar.Date {
+    nanoprayer.calendar.Date { year: y, month: m, day: d }
+}
+
+test "mask round trip" {
+    let done: [bool; 6] = [true, false, true, true, false, true]
+    let mask = mask_of(done)
+    assert mask == 0b101101u8
+    assert mask_count(mask) == 4u64
+    assert done_from_mask(mask)[4] == false
+    assert done_from_mask(mask)[5] == true
+}
+
+test "period counts today overlay and range" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b000111u8 },
+    ]
+    let p = period(hist, date(2026, 12, 21), today, today, 0b000011u8)
+    assert p.completed == 6u64 + 3u64 + 2u64
+    assert p.expected == 18u64
+    assert (p.rate - 11.0f32 / 18.0f32).abs() < 1.0e-5f32
+}
+
+test "streaks count full days" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 20), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b111111u8 },
+    ]
+    let (cur, best) = streaks(hist, today, 0b111111u8)
+    assert cur == 4u64 && best == 4u64
+    let hist2: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 18), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 19), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 20), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b000111u8 },
+    ]
+    let (cur2, best2) = streaks(hist2, today, 0b000011u8)
+    assert cur2 == 0u64 && best2 == 4u64
+}
+
+test "percentage rounds to one decimal" {
+    assert percentage(0u64, 0u64) == 0.0f32
+    assert percentage(6u64, 6u64) == 100.0f32
+    assert percentage(1u64, 8u64) == 12.5f32
+    assert percentage(7u64, 8u64) == 87.5f32
+    assert (percentage(1u64, 6u64) - 16.7f32).abs() < 1.0e-4f32
+    assert (percentage(1u64, 3u64) - 33.3f32).abs() < 1.0e-4f32
+    assert (percentage(2u64, 3u64) - 66.7f32).abs() < 1.0e-4f32
+}
+
+test "due mask compares times to now" {
+    let times: [i64; 6] = [100i64, 200i64, 300i64, 400i64, 500i64, 600i64]
+    let m = due_mask(times, 350i64)
+    assert m[0] && m[1] && m[2]
+    assert !m[3] && !m[4] && !m[5]
+    let at = due_mask(times, 100i64)
+    assert at[0] && !at[1]
+    let before = due_mask(times, 99i64)
+    assert !before[0] && !before[5]
+}
+
+test "detail today partial due, per-prayer arrays, and daily timeline" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b000111u8 },
+        DayLog { date: today, mask: 0b111111u8 },
+    ]
+    let due: [bool; 6] = [true, false, false, false, false, false]
+    let d = detail(hist, date(2026, 12, 21), today, today, 0b000001u8, due)
+    assert d.completed == 10u64
+    assert d.expected == 13u64
+    assert (d.rate - 76.9f32).abs() < 1.0e-4f32
+    assert d.per_completed[0] == 3u64
+    assert d.per_completed[1] == 2u64 && d.per_completed[2] == 2u64
+    assert d.per_completed[3] == 1u64 && d.per_completed[4] == 1u64 && d.per_completed[5] == 1u64
+    assert d.per_expected[0] == 3u64
+    assert d.per_expected[1] == 2u64 && d.per_expected[2] == 2u64
+    assert d.per_expected[3] == 2u64 && d.per_expected[4] == 2u64 && d.per_expected[5] == 2u64
+    assert d.timeline.len() == 3u64
+    assert d.timeline[0].label == "Dec 21"
+    assert d.timeline[0].completed == 6u64 && d.timeline[0].expected == 6u64
+    assert d.timeline[0].rate == 100.0f32
+    assert d.timeline[1].label == "Dec 22"
+    assert d.timeline[1].completed == 3u64 && d.timeline[1].expected == 6u64
+    assert d.timeline[1].rate == 50.0f32
+    assert d.timeline[2].label == "Dec 23"
+    assert d.timeline[2].completed == 1u64 && d.timeline[2].expected == 1u64
+    assert d.timeline[2].rate == 100.0f32
+}
+
+test "detail counts future completed without future expected" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 22), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 24), mask: 0b111111u8 },
+    ]
+    let due: [bool; 6] = [true, false, false, false, false, false]
+    let d = detail(hist, date(2026, 12, 22), date(2026, 12, 24), today, 0u8, due)
+    assert d.completed == 12u64
+    assert d.expected == 7u64
+    assert (d.rate - 171.4f32).abs() < 1.0e-4f32
+    assert d.per_completed[0] == 2u64
+    assert d.per_completed[1] == 2u64 && d.per_completed[5] == 2u64
+    assert d.per_expected[0] == 2u64
+    assert d.per_expected[1] == 1u64 && d.per_expected[5] == 1u64
+    assert d.timeline.len() == 3u64
+    assert d.timeline[2].label == "Dec 24"
+    assert d.timeline[2].completed == 6u64
+    assert d.timeline[2].expected == 0u64
+    assert d.timeline[2].rate == 0.0f32
+}
+
+test "detail empty inverted range returns zeros" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = []
+    let due: [bool; 6] = [true, true, true, true, true, true]
+    let d = detail(hist, today, date(2026, 12, 22), today, 0b111111u8, due)
+    assert d.completed == 0u64 && d.expected == 0u64 && d.rate == 0.0f32
+    assert d.per_completed[0] == 0u64 && d.per_expected[5] == 0u64
+    assert d.timeline.len() == 0u64
+}
+
+test "timeline daily buckets at 14 days" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = []
+    let due: [bool; 6] = [false, false, false, false, false, false]
+    let d = detail(hist, date(2026, 12, 10), today, today, 0u8, due)
+    assert d.timeline.len() == 14u64
+    assert d.timeline[0].label == "Dec 10"
+    assert d.timeline[0].expected == 6u64
+    assert d.timeline[13].label == "Dec 23"
+    assert d.timeline[13].completed == 0u64 && d.timeline[13].expected == 0u64
+    assert d.timeline[13].rate == 0.0f32
+    assert d.expected == 13u64 * 6u64
+}
+
+test "timeline weekly buckets at 20 days" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = []
+    let due: [bool; 6] = [true, true, true, true, true, true]
+    let d = detail(hist, date(2026, 12, 4), today, today, 0u8, due)
+    assert d.timeline.len() == 4u64
+    assert d.timeline[0].label == "Week of Nov 30"
+    assert d.timeline[1].label == "Week of Dec 7"
+    assert d.timeline[2].label == "Week of Dec 14"
+    assert d.timeline[3].label == "Week of Dec 21"
+    assert d.timeline[0].expected == 18u64
+    assert d.timeline[1].expected == 42u64
+    assert d.timeline[2].expected == 42u64
+    assert d.timeline[3].expected == 18u64
+    assert d.expected == 120u64 && d.completed == 0u64
+}
+
+test "timeline monthly buckets at 70 days" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = []
+    let due: [bool; 6] = [true, true, true, true, true, true]
+    let d = detail(hist, date(2026, 10, 15), today, today, 0u8, due)
+    assert d.timeline.len() == 3u64
+    assert d.timeline[0].label == "Oct 2026"
+    assert d.timeline[1].label == "Nov 2026"
+    assert d.timeline[2].label == "Dec 2026"
+    assert d.timeline[0].expected == 102u64
+    assert d.timeline[1].expected == 180u64
+    assert d.timeline[2].expected == 138u64
+    assert d.expected == 420u64
+}
+
+test "streaks_ext skips today with zero expected" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 20), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b111111u8 },
+    ]
+    let due: [bool; 6] = [false, false, false, false, false, false]
+    let (cur, best) = streaks_ext(hist, date(2026, 12, 20), today, 0b111111u8, due)
+    assert cur == 3u64 && best == 3u64
+    let (cur0, best0) = streaks_ext(hist, today, today, 0b111111u8, due)
+    assert cur0 == 0u64 && best0 == 0u64
+}
+
+test "streaks_ext breaks on partial days and respects start bound" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 18), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 19), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 20), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b000111u8 },
+    ]
+    let due_all: [bool; 6] = [true, true, true, true, true, true]
+    let (cur, best) = streaks_ext(hist, date(2026, 12, 18), today, 0b111111u8, due_all)
+    assert cur == 1u64 && best == 4u64
+
+    let full_hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 15), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 16), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 17), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 18), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 19), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 20), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b111111u8 },
+    ]
+    let (cur_b, best_b) = streaks_ext(full_hist, date(2026, 12, 19), today, 0b111111u8, due_all)
+    assert cur_b == 5u64 && best_b == 5u64
+}
+
+test "streaks_ext counts partial due day as full" {
+    let today = date(2026, 12, 23)
+    let hist: Vec<DayLog> = [
+        DayLog { date: date(2026, 12, 20), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 21), mask: 0b111111u8 },
+        DayLog { date: date(2026, 12, 22), mask: 0b111111u8 },
+    ]
+    let due: [bool; 6] = [true, false, false, false, false, false]
+    let (cur, best) = streaks_ext(hist, date(2026, 12, 20), today, 0b000001u8, due)
+    assert cur == 4u64 && best == 4u64
+}

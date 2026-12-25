@@ -1,0 +1,67 @@
+/// Real NanoPrayer visual assets (banner and app icon) decoded through the
+/// OS WIC codec in the native shim and uploaded to a UI window.
+namespace nanoprayer.app.art
+
+const MAX_IMAGE_BYTES: u64 = 64_000_000u64
+
+@derive(Copy, Show)
+pub struct LoadedImage {
+    pub id: ui.ImageId
+    pub width: u64
+    pub height: u64
+}
+
+pub fn LoadedImage.empty() -> LoadedImage {
+    LoadedImage { id: ui.ImageId.none(), width: 0u64, height: 0u64 }
+}
+
+pub fn LoadedImage.aspect(img: LoadedImage) -> f32 {
+    if img.height == 0u64 { 0.0f32 } else { img.width.to_f32() / img.height.to_f32() }
+}
+
+/// Returns the natural decoded `(width, height)` in pixels for `path`, or `(0, 0)` on failure.
+pub fn image_size(path: str) -> (u64, u64) needs { nanoprayer.app.native_win.NativeWin } {
+    if path.is_empty() { return (0u64, 0u64) }
+    let info = nanoprayer.app.native_win.image_info(path)
+    if info == 0u64 { return (0u64, 0u64) }
+    (info >> 32u64, info & 0xffff_ffffu64)
+}
+
+/// Loads a PNG/ICO file into a `ui.ImageId` for `w`, returning its natural dimensions.
+pub fn load_path_info(mut w: ui.Window, path: str) -> LoadedImage needs { nanoprayer.app.native_win.NativeWin, ui.WindowHost } {
+    if path.is_empty() { return LoadedImage.empty() }
+    let info = nanoprayer.app.native_win.image_info(path)
+    if info == 0u64 { return LoadedImage.empty() }
+    let pw = info >> 32u64
+    let ph = info & 0xffff_ffffu64
+    if pw == 0u64 || ph == 0u64 || pw > 8192u64 || ph > 8192u64 { return LoadedImage.empty() }
+    let need = pw * ph * 4u64
+    if need == 0u64 || need > MAX_IMAGE_BYTES { return LoadedImage.empty() }
+    let data = std.buf.filled<u8>(need, 0u8)
+    let ok = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut data, 0u64, need)
+        nanoprayer.app.native_win.image_pixels(path, mut dst)
+    }
+    if !ok { return LoadedImage.empty() }
+    let pixels: [u8] = std.buf.slice_u8(data, 0u64, need)
+    let id = w.upload_image(pixels, pw, ph)
+    LoadedImage { id, width: pw, height: ph }
+}
+
+/// Loads a PNG/ICO file into a `ui.ImageId` for `w`. Returns
+/// `ui.ImageId.none()` when the file is missing or cannot be decoded.
+pub fn load_path(mut w: ui.Window, path: str) -> ui.ImageId needs { nanoprayer.app.native_win.NativeWin, ui.WindowHost } {
+    load_path_info(mut w, path).id
+}
+
+/// Resolves a shipped asset file name under `assets/` and loads it with dimensions.
+pub fn load_asset_info(mut w: ui.Window, file: str) -> LoadedImage needs { std.sys.Env, std.sys.Fs, nanoprayer.app.native_win.NativeWin, ui.WindowHost } {
+    let path = nanoprayer.app.native_win.asset_path(file)
+    load_path_info(mut w, path)
+}
+
+/// Resolves a shipped asset file name under `assets/` and loads it.
+pub fn load_asset(mut w: ui.Window, file: str) -> ui.ImageId needs { std.sys.Env, std.sys.Fs, nanoprayer.app.native_win.NativeWin, ui.WindowHost } {
+    let path = nanoprayer.app.native_win.asset_path(file)
+    load_path(mut w, path)
+}

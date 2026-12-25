@@ -1,0 +1,1138 @@
+/// NanoPrayer native application: shell, event loop, message routing, and audio intent.
+namespace nanoprayer.app
+
+fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let pal = nanoprayer.app.widgets.palette_for(s)
+    let root = v.style(ui.Style { bg: .Some(pal.bg) })
+    v.row("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.Go { page: .Today })
+        v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.Go { page: .Calendar })
+        v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, Msg.Go { page: .Agenda })
+        v.key(ui.KeyIn.Char { ch: 52u32 }, ui.Mods { cmd: true }, Msg.Go { page: .Statistics })
+        v.key(ui.KeyIn.Char { ch: 53u32 }, ui.Mods { cmd: true }, Msg.Go { page: .Settings })
+        v.key(ui.KeyIn.Char { ch: 54u32 }, ui.Mods { cmd: true }, Msg.Go { page: .About })
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseSky)
+        nanoprayer.app.widgets.sidebar(mut v, s, pal)
+        let main_st = v.style(ui.Style {
+            bg: .Some(pal.bg)
+            pad: ui.Insets { left: 26.0, top: 22.0, right: 26.0, bottom: 20.0 }
+        })
+        v.col("main", ui.Box { w: .Fill, h: .Fill, style: main_st }, |mut v| {
+            match s.page {
+                .Today => nanoprayer.app.today_view.draw(mut v, s, pal)
+                .Calendar => nanoprayer.app.calendar_view.draw(mut v, s, pal)
+                .Agenda => nanoprayer.app.agenda_view.draw(mut v, s, pal)
+                .Statistics => nanoprayer.app.statistics_view.draw(mut v, s, pal)
+                .Settings => nanoprayer.app.settings_view.draw(mut v, s, pal)
+                .About => nanoprayer.app.about_view.draw(mut v, s, pal)
+            }
+        })
+    }
+}
+
+fn next_method(m: nanoprayer.prayer.CalculationMethod) -> nanoprayer.prayer.CalculationMethod {
+    match m {
+        .MuslimWorldLeague => .Egyptian
+        .Egyptian => .Karachi
+        .Karachi => .UmmAlQura
+        .UmmAlQura => .Dubai
+        .Dubai => .MoonsightingCommittee
+        .MoonsightingCommittee => .NorthAmerica
+        .NorthAmerica => .Kuwait
+        .Kuwait => .Qatar
+        .Qatar => .Singapore
+        .Singapore => .Tehran
+        .Tehran => .Turkey
+        .Turkey => .MuslimWorldLeague
+    }
+}
+
+fn clamp_hour(h: i64) -> u8 {
+    if h < 0i64 { 23u8 } else if h > 23i64 { 0u8 } else { h.to_u8() }
+}
+
+fn clamp_volume(v: f32) -> f32 {
+    if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+}
+
+fn bundled_audio_name(kind: u8) -> str {
+    if kind == nanoprayer.app.native_win.AUDIO_ADHAN_FAJR {
+        "adhan_fajr.mp3".clone()
+    } else if kind == nanoprayer.app.native_win.AUDIO_ALARM {
+        "classic_alarm.mp3".clone()
+    } else {
+        "adhan.mp3".clone()
+    }
+}
+
+fn apply_audio(mut s: AppState) needs { std.sys.Env, std.sys.Fs, nanoprayer.app.native_win.NativeWin } {
+    if s.audio_cmd == 0u8 {
+        if s.sound_playing && !s.audio_paused && !nanoprayer.app.native_win.is_audio_playing() {
+            s.sound_playing = false
+            s.audio_preview = false
+            s.preview_target = "".clone()
+            s.preview_slot = 0u64
+            s.audio_status = "Finished".clone()
+        }
+        return
+    }
+    let cmd = s.audio_cmd
+    let vol = s.audio_vol
+    let fallback = s.audio_fallback
+    let path = s.audio_path.clone()
+    s.audio_cmd = 0u8
+    if cmd == 4u8 {
+        nanoprayer.app.native_win.stop_audio()
+        s.sound_playing = false
+        s.audio_paused = false
+        s.audio_preview = false
+        s.preview_target = "".clone()
+        s.preview_slot = 0u64
+        s.audio_path = ""
+        s.audio_fallback = 0u8
+        s.audio_status = "Stopped".clone()
+        return
+    }
+    if s.muted || vol <= 0.0f32 {
+        nanoprayer.app.native_win.stop_audio()
+        s.sound_playing = false
+        s.audio_paused = false
+        s.audio_preview = false
+        s.preview_target = "".clone()
+        s.preview_slot = 0u64
+        s.audio_path = ""
+        s.audio_fallback = 0u8
+        s.audio_playing_name = "".clone()
+        s.audio_status = "Muted".clone()
+        return
+    }
+    let ok = false
+    let played_name = ""
+    let kind = nanoprayer.app.native_win.AUDIO_ADHAN
+    if cmd == 5u8 {
+        let custom_ok = if path == "" {
+            false
+        } else {
+            nanoprayer.app.native_win.play_file(path.clone(), vol)
+        }
+        if custom_ok {
+            ok = true
+            played_name = std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone()
+        } else if fallback != 0u8 {
+            // Missing or unreadable custom file: fall back to the bundled
+            // recording, matching Rust's play_scheduled_sound behavior.
+            kind = if fallback == 2u8 {
+                nanoprayer.app.native_win.AUDIO_ADHAN_FAJR
+            } else if fallback == 3u8 {
+                nanoprayer.app.native_win.AUDIO_ALARM
+            } else {
+                nanoprayer.app.native_win.AUDIO_ADHAN
+            }
+            if nanoprayer.app.native_win.play_bundled(kind, vol) {
+                ok = true
+                played_name = bundled_audio_name(kind)
+            }
+        }
+    } else {
+        kind = if cmd == 2u8 {
+            nanoprayer.app.native_win.AUDIO_ADHAN_FAJR
+        } else if cmd == 3u8 {
+            nanoprayer.app.native_win.AUDIO_ALARM
+        } else {
+            nanoprayer.app.native_win.AUDIO_ADHAN
+        }
+        if nanoprayer.app.native_win.play_bundled(kind, vol) {
+            ok = true
+            played_name = bundled_audio_name(kind)
+        }
+    }
+    s.audio_path = ""
+    s.audio_fallback = 0u8
+    s.audio_paused = false
+    if ok {
+        s.audio_playing_name = played_name
+        s.sound_playing = true
+        s.audio_status = "Playing".clone()
+    } else {
+        nanoprayer.app.native_win.beep()
+        s.sound_playing = false
+        s.audio_preview = false
+        s.preview_target = "".clone()
+        s.preview_slot = 0u64
+        s.audio_status = "Audio file unavailable".clone()
+    }
+}
+
+fn is_light_theme(s: AppState) -> bool {
+    match s.theme {
+        .Light => true,
+        .Dark => false,
+        .System => s.system_light,
+    }
+}
+
+fn update_system_theme(mut s: AppState) needs { nanoprayer.app.native_win.NativeWin } {
+    let light = nanoprayer.app.native_win.prefers_light_theme()
+    if s.system_light != light { s.system_light = light }
+}
+
+fn apply_notifications(mut s: AppState) needs { nanoprayer.app.native_win.NativeWin } {
+    if !s.notify_pending { return }
+    s.notify_pending = false
+    if s.tray_ready {
+        let _ = nanoprayer.app.native_win.notify(s.notify_title, s.notify_body)
+    }
+}
+
+fn today_date_of(s: AppState) -> nanoprayer.calendar.Date {
+    if s.day is .Some(d) {
+        d.date
+    } else {
+        nanoprayer.zone.local_date(active_zone(s), s.now)
+    }
+}
+
+fn update_tray_tooltip(s: AppState) needs { nanoprayer.app.native_win.NativeWin } {
+    if !s.tray_ready { return }
+    let tip = "NanoPrayer"
+    if s.day is .Some(d) {
+        if d.next is .Some(p) {
+            let name = match p {
+                .Fajr => "Fajr", .Sunrise => "Sunrise", .Dhuhr => "Dhuhr",
+                .Asr => "Asr", .Maghrib => "Maghrib", .Isha => "Isha",
+            }
+            if d.minutes_to_next is .Some(m) {
+                if m <= 0i64 {
+                    tip = "Now: ${name}"
+                } else {
+                    let h = m / 60i64
+                    let mm = m % 60i64
+                    if h > 0i64 && mm > 0i64 {
+                        tip = "${h}h ${mm}m till ${name}"
+                    } else if h > 0i64 {
+                        tip = "${h}h till ${name}"
+                    } else {
+                        tip = "${mm}m till ${name}"
+                    }
+                }
+            } else {
+                tip = "Next: ${name}"
+            }
+        }
+    }
+    if s.muted { tip = "Muted - ${tip}" }
+    nanoprayer.app.native_win.tray_set_tooltip(tip)
+}
+
+fn start_update_check(mut s: AppState) needs { nanoprayer.app.native_win.NativeWin } {
+    if s.update_checking { return }
+    let url = "https://api.github.com/repos/mozayed007/Nano-Prayer/releases"
+    if nanoprayer.app.native_win.http_start(nanoprayer.app.native_win.HTTP_KIND_UPDATE, url) {
+        s.update_checking = true
+        s.update_message = "Checking GitHub for updates...".clone()
+        s.update_state = "".clone()
+        s.update_available = false
+        s.update_latest = ""
+        s.update_url = ""
+        s.update_notes = ""
+        s.update_published = ""
+        s.update_prerelease = false
+    } else {
+        apply_update_error(mut s, "Could not start update check.".clone())
+    }
+}
+
+fn start_hijri_align(mut s: AppState) needs { nanoprayer.app.native_win.NativeWin } {
+    if s.hijri_align_pending { return }
+    let today = today_date_of(s)
+    let iso = nanoprayer.agenda.format_iso(today)
+    let parts = iso.split("-")
+    let url = "https://api.aladhan.com/v1/gToH/${parts[2]}-${parts[1]}-${parts[0]}"
+    s.hijri_align_attempt_date = iso
+    if nanoprayer.app.native_win.http_start(nanoprayer.app.native_win.HTTP_KIND_HIJRI, url) {
+        s.hijri_align_pending = true
+        s.hijri_align_status = "Aligning with Aladhan authority calendar...".clone()
+    } else {
+        s.hijri_align_status = "Could not start Aladhan request.".clone()
+        s.save_requested = true
+    }
+}
+
+fn start_geo(mut s: AppState) needs { nanoprayer.app.native_win.NativeWin } {
+    if s.geo_pending { return }
+    if nanoprayer.app.native_win.http_start(nanoprayer.app.native_win.HTTP_KIND_GEO, "https://ipwho.is/") {
+        s.geo_pending = true
+        s.geo_status = "Detecting location...".clone()
+    } else {
+        s.geo_status = "Could not start location detection.".clone()
+    }
+}
+
+fn poll_async_jobs(mut s: AppState, now: i64) needs { nanoprayer.app.native_win.NativeWin } {
+    if s.update_checking {
+        let st = nanoprayer.app.native_win.http_state(nanoprayer.app.native_win.HTTP_KIND_UPDATE)
+        if st == nanoprayer.app.native_win.HTTP_STATE_DONE {
+            let code = nanoprayer.app.native_win.http_status(nanoprayer.app.native_win.HTTP_KIND_UPDATE)
+            let body = nanoprayer.app.native_win.http_result(nanoprayer.app.native_win.HTTP_KIND_UPDATE)
+            let info = nanoprayer.app.net_parse.parse_update_response(nanoprayer.app.about_view.APP_VERSION, code, body)
+            apply_update_info(mut s, info)
+            nanoprayer.app.native_win.http_reset(nanoprayer.app.native_win.HTTP_KIND_UPDATE)
+        } else if st == nanoprayer.app.native_win.HTTP_STATE_ERROR {
+            apply_update_error(mut s, "Could not reach GitHub. Check your network, then try again.".clone())
+            nanoprayer.app.native_win.http_reset(nanoprayer.app.native_win.HTTP_KIND_UPDATE)
+        } else if st == nanoprayer.app.native_win.HTTP_STATE_IDLE {
+            apply_update_error(mut s, "Could not check for updates (no response).".clone())
+        }
+    }
+    if s.hijri_align_pending {
+        let st = nanoprayer.app.native_win.http_state(nanoprayer.app.native_win.HTTP_KIND_HIJRI)
+        if st == nanoprayer.app.native_win.HTTP_STATE_DONE || st == nanoprayer.app.native_win.HTTP_STATE_ERROR {
+            let code = nanoprayer.app.native_win.http_status(nanoprayer.app.native_win.HTTP_KIND_HIJRI)
+            if st == nanoprayer.app.native_win.HTTP_STATE_DONE && code == 200i32 {
+                let body = nanoprayer.app.native_win.http_result(nanoprayer.app.native_win.HTTP_KIND_HIJRI)
+                if nanoprayer.app.net_parse.parse_hijri_response(body) is .Some(obs) {
+                    let _ = apply_hijri_observed(mut s, obs, today_date_of(s))
+                    refresh_at(mut s, now)
+                } else {
+                    s.hijri_align_status = "Could not read the authority Hijri date.".clone()
+                }
+            } else if st == nanoprayer.app.native_win.HTTP_STATE_DONE {
+                s.hijri_align_status = "Hijri alignment failed (HTTP ${code}).".clone()
+            } else {
+                s.hijri_align_status = "Could not reach Aladhan. Check your network.".clone()
+            }
+            s.hijri_align_pending = false
+            s.save_requested = true
+            nanoprayer.app.native_win.http_reset(nanoprayer.app.native_win.HTTP_KIND_HIJRI)
+        }
+    }
+    if s.geo_pending {
+        let st = nanoprayer.app.native_win.http_state(nanoprayer.app.native_win.HTTP_KIND_GEO)
+        if st == nanoprayer.app.native_win.HTTP_STATE_DONE || st == nanoprayer.app.native_win.HTTP_STATE_ERROR {
+            let code = nanoprayer.app.native_win.http_status(nanoprayer.app.native_win.HTTP_KIND_GEO)
+            if st == nanoprayer.app.native_win.HTTP_STATE_DONE && code == 200i32 {
+                let body = nanoprayer.app.native_win.http_result(nanoprayer.app.native_win.HTTP_KIND_GEO)
+                if nanoprayer.app.net_parse.parse_geo_response(body) is .Some(geo) {
+                    let _ = apply_geo_info(mut s, geo)
+                    refresh_at(mut s, now)
+                } else {
+                    s.geo_pending = false
+                    s.geo_status = "Could not read detected location.".clone()
+                }
+            } else {
+                s.geo_pending = false
+                s.geo_status = "Location detection failed. Check your network.".clone()
+            }
+            nanoprayer.app.native_win.http_reset(nanoprayer.app.native_win.HTTP_KIND_GEO)
+        }
+    }
+}
+
+fn poll_tray(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { nanoprayer.app.native_win.NativeWin } {
+    if !s.tray_ready { return }
+    let i = 0u64
+    while i < 8u64 {
+        let ev = nanoprayer.app.native_win.tray_poll()
+        if ev == nanoprayer.app.native_win.TRAY_EVENT_NONE { break }
+        if ev == nanoprayer.app.native_win.TRAY_EVENT_SHOW {
+            s.window_hidden = false
+            s.status = "".clone()
+        } else if ev == nanoprayer.app.native_win.TRAY_EVENT_QUIT {
+            cmds.quit()
+        } else if ev == nanoprayer.app.native_win.TRAY_EVENT_TOGGLE_MUTE {
+            s.muted = !s.muted
+            s.save_requested = true
+            if s.muted { s.audio_cmd = 4u8 }
+            nanoprayer.app.native_win.tray_set_muted(s.muted)
+        }
+        i += 1u64
+    }
+}
+
+fn handle(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>, now: i64) needs { std.sys.Env, std.sys.Fs, nanoprayer.app.native_win.NativeWin } {
+    let persist = false
+    let sel = s.selected_reminder.to_u64()
+    match move msg {
+        .Tick => {
+            refresh_at(mut s, now)
+            if s.page == .Calendar { refresh_calendar_selected(mut s) }
+            poll_tray(mut s, mut cmds)
+            poll_async_jobs(mut s, now)
+            if s.save_flash_ticks > 0u64 {
+                s.save_flash_ticks -= 1u64
+                if s.save_flash_ticks == 0u64 {
+                    s.save_feedback = "Auto-saved".clone()
+                }
+            }
+            if s.hijri_auto_align && !s.hijri_align_pending {
+                let iso = nanoprayer.agenda.format_iso(today_date_of(s))
+                if s.hijri_align_attempt_date != iso {
+                    start_hijri_align(mut s)
+                }
+            }
+            update_tray_tooltip(s)
+            update_system_theme(mut s)
+        }
+        .Go { page } => {
+            let prev_page = s.page
+            s.page = page
+            if prev_page != page && s.sound_playing && s.audio_preview {
+                request_stop_audio(mut s)
+            }
+            if page != .Agenda {
+                s.confirm_clear_agenda = false
+            }
+            if page == .Calendar {
+                let zone = active_zone(s)
+                let d = nanoprayer.zone.local_date(zone, now)
+                s.cal_year = d.year
+                s.cal_month = d.month
+                s.cal_selected = d.day
+                refresh_at(mut s, now)
+                refresh_calendar_selected(mut s)
+            }
+            if page == .Today || page == .Statistics {
+                refresh_at(mut s, now)
+            }
+        }
+        .ToggleSky => {
+            s.sky_preview = !s.sky_preview
+            if s.sky_preview { s.preview_minute = now / 60i64 }
+        }
+        .CloseSky => {
+            s.sky_preview = false
+            s.location_picker = false
+            s.language_picker = false
+            s.language_search = ""
+            s.pending_delete = -1i64
+            s.confirm_clear_agenda = false
+            if s.draft.active {
+                if s.sound_playing && s.audio_preview { request_stop_audio(mut s) }
+                s.draft.active = false
+                s.draft.error = ""
+            }
+        }
+        .SkyMinute { minute } => { s.preview_minute = minute }
+        .OpenLocation => {
+            s.page = .Settings
+            s.settings_tab = 0u64
+            s.location_picker = true
+        }
+        .CloseLocation => { s.location_picker = false }
+        .SearchChanged { query } => { s.search = query }
+        .SelectCity { index } => {
+            persist = true
+            if index < s.cities.len() {
+                s.city_index = index
+                save_city_index(mut s, index)
+                s.search = ""
+                s.location_picker = false
+                refresh_at(mut s, now)
+                refresh_calendar_selected(mut s)
+            }
+        }
+        .ToggleTheme => {
+            persist = true
+            s.theme = match s.theme {
+                .System => .Light
+                .Light => .Dark
+                .Dark => .System
+            }
+        }
+        .ToggleClock => {
+            persist = true
+            s.clock = if s.clock == .Hour24 { .Hour12 } else { .Hour24 }
+        }
+        .ToggleHijri => {
+            persist = true
+            s.settings.show_hijri = !s.settings.show_hijri
+        }
+        .ToggleArabic => {
+            persist = true
+            s.settings.show_arabic = !s.settings.show_arabic
+        }
+        .CycleMethod => {
+            persist = true
+            s.settings.method = next_method(s.settings.method)
+            refresh_at(mut s, now)
+        }
+        .ToggleMadhab => {
+            persist = true
+            s.settings.madhab = if s.settings.madhab == .Shafi { .Hanafi } else { .Shafi }
+            refresh_at(mut s, now)
+        }
+        .CycleHighLatitude => {
+            persist = true
+            s.settings.high_latitude_rule = match s.settings.high_latitude_rule {
+                .MiddleOfTheNight => .SeventhOfTheNight
+                .SeventhOfTheNight => .TwilightAngle
+                .TwilightAngle => .MiddleOfTheNight
+            }
+            refresh_at(mut s, now)
+        }
+        .CyclePreset => {
+            persist = true
+            s.schedule_preset = match s.schedule_preset {
+                .Fifteen => .Thirty
+                .Thirty => .Sixty
+                .Sixty => .Custom
+                .Custom => .Fifteen
+            }
+        }
+        .AdjustFajr { delta } => { persist = true; s.settings.adjustments.fajr += delta; refresh_at(mut s, now) }
+        .AdjustSunrise { delta } => { persist = true; s.settings.adjustments.sunrise += delta; refresh_at(mut s, now) }
+        .AdjustDhuhr { delta } => { persist = true; s.settings.adjustments.dhuhr += delta; refresh_at(mut s, now) }
+        .AdjustAsr { delta } => { persist = true; s.settings.adjustments.asr += delta; refresh_at(mut s, now) }
+        .AdjustMaghrib { delta } => { persist = true; s.settings.adjustments.maghrib += delta; refresh_at(mut s, now) }
+        .AdjustIsha { delta } => { persist = true; s.settings.adjustments.isha += delta; refresh_at(mut s, now) }
+        .AdjustQiyam { delta } => { persist = true; s.settings.qiyam_offset += delta; refresh_at(mut s, now) }
+        .HijriMinus => {
+            persist = true
+            if s.settings.hijri_offset > -3i64 { s.settings.hijri_offset -= 1i64 }
+            refresh_at(mut s, now)
+            refresh_calendar_selected(mut s)
+        }
+        .HijriPlus => {
+            persist = true
+            if s.settings.hijri_offset < 3i64 { s.settings.hijri_offset += 1i64 }
+            refresh_at(mut s, now)
+            refresh_calendar_selected(mut s)
+        }
+        .CalendarPrev => {
+            if calendar_step_month(mut s, -1i32) {
+                refresh_calendar_selected(mut s)
+            }
+        }
+        .CalendarNext => {
+            if calendar_step_month(mut s, 1i32) {
+                refresh_calendar_selected(mut s)
+            }
+        }
+        .CalendarToday => {
+            let zone = active_zone(s)
+            let d = nanoprayer.zone.local_date(zone, now)
+            s.cal_year = d.year
+            s.cal_month = d.month
+            s.cal_selected = d.day
+            refresh_calendar_selected(mut s)
+        }
+        .CalendarPick { day } => {
+            s.cal_selected = day
+            refresh_calendar_selected(mut s)
+        }
+        .Tab { index } => {
+            if s.settings_tab != index && s.sound_playing && s.audio_preview {
+                request_stop_audio(mut s)
+            }
+            s.settings_tab = index
+            s.location_picker = false
+        }
+        // ---- Reminder settings ----
+        .SelectReminderSlot { slot } => {
+            let next_slot = if slot > 6u8 { 6u8 } else { slot }
+            if s.selected_reminder != next_slot && s.sound_playing && s.audio_preview {
+                request_stop_audio(mut s)
+            }
+            s.selected_reminder = next_slot
+            persist = true
+        }
+        .ToggleReminderEnabled => {
+            persist = true
+            s.reminders[sel].enabled = !s.reminders[sel].enabled
+            if !s.reminders[sel].enabled && s.sound_playing && s.audio_preview {
+                request_stop_audio(mut s)
+            }
+        }
+        .ToggleReminderBefore => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.toggle_before(s.reminders[sel])
+        }
+        .ToggleReminderAfter => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.toggle_after(s.reminders[sel])
+        }
+        .TogglePlayBefore => {
+            persist = true
+            s.reminders[sel].play_sound_before = !s.reminders[sel].play_sound_before
+            if !s.reminders[sel].play_sound_before && !s.reminders[sel].play_sound_after
+                && s.sound_playing && s.audio_preview && s.preview_target == "reminder" {
+                request_stop_audio(mut s)
+            }
+        }
+        .TogglePlayAdhan => {
+            persist = true
+            s.reminders[sel].play_adhan = !s.reminders[sel].play_adhan
+            if !s.reminders[sel].play_adhan && s.sound_playing && s.audio_preview && s.preview_target == "adhan" {
+                request_stop_audio(mut s)
+            }
+        }
+        .TogglePlayAfter => {
+            persist = true
+            s.reminders[sel].play_sound_after = !s.reminders[sel].play_sound_after
+            if !s.reminders[sel].play_sound_before && !s.reminders[sel].play_sound_after
+                && s.sound_playing && s.audio_preview && s.preview_target == "reminder" {
+                request_stop_audio(mut s)
+            }
+        }
+        .ToggleReminderNotify => { persist = true; s.reminders[sel].show_notification = !s.reminders[sel].show_notification }
+        .MinutesBeforeMinus => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.adjust_minutes_before(s.reminders[sel], -1i64)
+        }
+        .MinutesBeforePlus => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.adjust_minutes_before(s.reminders[sel], 1i64)
+        }
+        .MinutesAfterMinus => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.adjust_minutes_after(s.reminders[sel], -1i64)
+        }
+        .MinutesAfterPlus => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.adjust_minutes_after(s.reminders[sel], 1i64)
+        }
+        .AdjustMinutesBefore { delta } => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.adjust_minutes_before(s.reminders[sel], delta)
+        }
+        .AdjustMinutesAfter { delta } => {
+            persist = true
+            s.reminders[sel] = nanoprayer.reminders.adjust_minutes_after(s.reminders[sel], delta)
+        }
+        .ReminderVolumeMinus => {
+            persist = true
+            s.reminders[sel].volume = clamp_volume(s.reminders[sel].volume - 0.1f32)
+        }
+        .ReminderVolumePlus => {
+            persist = true
+            s.reminders[sel].volume = clamp_volume(s.reminders[sel].volume + 0.1f32)
+        }
+        .GlobalVolumeMinus => {
+            persist = true
+            s.global_volume = clamp_volume(s.global_volume - 0.1f32)
+        }
+        .GlobalVolumePlus => {
+            persist = true
+            s.global_volume = clamp_volume(s.global_volume + 0.1f32)
+        }
+        .ToggleNotifications => { persist = true; s.notifications_enabled = !s.notifications_enabled }
+        .ToggleQuietHours => { persist = true; s.quiet_enabled = !s.quiet_enabled }
+        .QuietStartMinus => { persist = true; s.quiet_start = clamp_hour(s.quiet_start.to_i64() - 1i64) }
+        .QuietStartPlus => { persist = true; s.quiet_start = clamp_hour(s.quiet_start.to_i64() + 1i64) }
+        .QuietEndMinus => { persist = true; s.quiet_end = clamp_hour(s.quiet_end.to_i64() - 1i64) }
+        .QuietEndPlus => { persist = true; s.quiet_end = clamp_hour(s.quiet_end.to_i64() + 1i64) }
+        .ToggleMute => {
+            persist = true
+            s.muted = !s.muted
+            if s.muted { stop_audio_intent(mut s) }
+            nanoprayer.app.native_win.tray_set_muted(s.muted)
+        }
+        .ToggleMinimizeTray => { persist = true; s.minimize_to_tray = !s.minimize_to_tray }
+        .ToggleStartMinimized => { persist = true; s.start_minimized = !s.start_minimized }
+        .ToggleAutoStart => {
+            let next = !s.auto_start
+            if nanoprayer.app.native_win.set_autostart_enabled(next) {
+                s.auto_start = next
+                persist = true
+                s.status = if next { "Start automatically enabled".clone() } else { "Start automatically disabled".clone() }
+            } else {
+                s.status = "Could not update Windows startup".clone()
+            }
+        }
+        .ToggleAutoUpdate => { persist = true; s.auto_update_check = !s.auto_update_check }
+        .TestReminder { slot } => { test_reminder(mut s, slot, now) }
+        .TestClassicSound => { test_classic_sound(mut s) }
+        .StopAudio => { request_stop_audio(mut s) }
+        .PickAdhanSound => {
+            let path = nanoprayer.app.native_win.pick_audio_file()
+            if path != "" {
+                s.custom_adhan[sel] = path
+                persist = true
+                s.status = "Adhan sound updated".clone()
+            }
+        }
+        .ClearAdhanSound => {
+            s.custom_adhan[sel] = ""
+            persist = true
+            s.status = "".clone()
+        }
+        .PickReminderSound => {
+            let path = nanoprayer.app.native_win.pick_audio_file()
+            if path != "" {
+                s.custom_reminder[sel] = path
+                persist = true
+                s.status = "Reminder sound updated".clone()
+            }
+        }
+        .ClearReminderSound => {
+            s.custom_reminder[sel] = ""
+            persist = true
+            s.status = "".clone()
+        }
+        .PreviewAdhanSound => { preview_adhan_sound(mut s) }
+        .PreviewReminderSound => { preview_reminder_sound(mut s) }
+        .TogglePauseAudio => {
+            if s.sound_playing {
+                if !s.audio_preview {
+                    s.status = "Wait for the active alert to finish.".clone()
+                } else if s.audio_paused {
+                    nanoprayer.app.native_win.resume_audio()
+                    s.audio_paused = false
+                    s.audio_status = "Playing".clone()
+                } else {
+                    nanoprayer.app.native_win.pause_audio()
+                    s.audio_paused = true
+                    s.audio_status = "Paused".clone()
+                }
+            }
+        }
+        .ToggleShowTime => { persist = true; s.notification_show_time = !s.notification_show_time }
+        .ToggleShowCountdown => { persist = true; s.notification_show_countdown = !s.notification_show_countdown }
+        .ToggleNotifPlaySound => {
+            persist = true
+            s.notification_play_sound = !s.notification_play_sound
+            if !s.notification_play_sound && s.sound_playing && s.audio_preview {
+                request_stop_audio(mut s)
+            }
+        }
+        .RemoveSavedLocation { index } => {
+            if index < s.saved.len() && s.saved.len() > 1u64 {
+                let city = s.saved[index]
+                let removed = try { let _it = s.saved.remove(index)?; true } catch { _ => false }
+                let _ = removed
+                if s.city_index == city {
+                    s.city_index = s.saved[0]
+                    refresh_at(mut s, now)
+                    refresh_calendar_selected(mut s)
+                }
+                persist = true
+            }
+        }
+        .DetectLocation => { start_geo(mut s) }
+        .AutoAlignHijri => { start_hijri_align(mut s) }
+        .ToggleHijriAutoAlign => {
+            s.hijri_auto_align = !s.hijri_auto_align
+            persist = true
+            if s.hijri_auto_align && !s.hijri_align_pending {
+                let iso = nanoprayer.agenda.format_iso(today_date_of(s))
+                if s.hijri_align_attempt_date != iso { start_hijri_align(mut s) }
+            }
+        }
+        .CheckUpdates => { start_update_check(mut s) }
+        .OpenUpdatePage => {
+            let url = if s.update_url != "" { s.update_url.clone() } else { "https://github.com/mozayed007/Nano-Prayer/releases".clone() }
+            if nanoprayer.app.native_win.open_url(url) {
+                s.update_message = "Opening browser...".clone()
+            } else {
+                s.update_message = "Could not open browser.".clone()
+            }
+        }
+        .OpenReminder { slot } => { open_reminder_for_slot(mut s, slot) }
+        .LanguageSearchChanged { text } => { s.language_search = text }
+        .OpenAgendaEditor { index } => {
+            if index < s.agenda.len() {
+                open_agenda_edit(mut s, index)
+                s.page = .Agenda
+                s.settings_tab = 0u64
+            }
+        }
+        .AgendaNewForDate { date_text, kind } => {
+            open_agenda_new(mut s, kind)
+            s.draft.date_text = date_text
+            s.page = .Agenda
+        }
+        .SetTheme { mode } => { s.theme = mode; persist = true }
+        // ---- Appearance and language ----
+        .ToggleLanguagePicker => {
+            if !s.language_picker { s.language_search = "" }
+            s.language_picker = !s.language_picker
+        }
+        .SelectLanguage { index } => {
+            persist = true
+            if index < 30u64 {
+                s.language = nanoprayer.app.i18n.LANG_CODES[index].clone()
+            }
+            s.language_picker = false
+            s.language_search = ""
+        }
+        .OpenLocationSettings => {
+            if s.sound_playing && s.audio_preview { request_stop_audio(mut s) }
+            s.page = .Settings
+            s.settings_tab = 0u64
+            s.location_picker = false
+            s.language_picker = false
+        }
+        .OpenUrl { url } => {
+            let _ = nanoprayer.app.native_win.open_url(url)
+        }
+        .OpenCreditsLink => {
+            let _ = nanoprayer.app.native_win.open_url("https://x.com/A7medV19".clone())
+        }
+        .SaveSettings => {
+            if !validate_and_apply_hex(mut s) {
+                s.save_error = s.hex_error.clone()
+                s.save_flash_ticks = 0u64
+            } else {
+                if nanoprayer.app.store.save(s) is .Some(err) {
+                    s.save_error = err
+                    s.save_flash_ticks = 0u64
+                } else {
+                    s.save_error = "".clone()
+                    s.save_feedback = "Saved".clone()
+                    s.save_flash_ticks = 3u64
+                    s.save_requested = false
+                }
+            }
+        }
+        .AccentPick { index } => {
+            persist = true
+            s.accent_index = index % 6u64
+            let hx = locator_hex(s.accent_index)
+            s.accent_hex = hx.clone()
+            s.accent_hex_draft = hx
+            s.hex_error = "".clone()
+        }
+        .AccentHexChanged { text } => {
+            if set_accent_hex_draft(mut s, text) { persist = true }
+        }
+        .GradientStartChanged { text } => {
+            if set_gradient_start_draft(mut s, text) { persist = true }
+        }
+        .GradientEndChanged { text } => {
+            if set_gradient_end_draft(mut s, text) { persist = true }
+        }
+        .ToggleElevation => { persist = true; s.elevation = !s.elevation }
+        .ToggleGradient => { persist = true; s.gradient = !s.gradient }
+        .FontScaleDown => {
+            persist = true
+            let v = s.font_scale - 0.05f32
+            s.font_scale = if v < 0.85f32 { 0.85f32 } else { v }
+        }
+        .FontScaleUp => {
+            persist = true
+            let v = s.font_scale + 0.05f32
+            s.font_scale = if v > 1.3f32 { 1.3f32 } else { v }
+        }
+        // ---- Alert responses ----
+        .RespondAlert { action } => { respond_alert(mut s, action, now) }
+        // ---- Agenda ----
+        .ToggleAgenda { index } => {
+            persist = true
+            if index < s.agenda.len() { s.agenda[index].done = !s.agenda[index].done }
+        }
+        .AgendaNew { kind } => { open_agenda_new(mut s, kind) }
+        .AgendaPreset { index } => { open_agenda_preset(mut s, index) }
+        .AgendaEdit { index } => { open_agenda_edit(mut s, index) }
+        .AgendaAskDelete { index } => { request_delete_agenda(mut s, index) }
+        .AgendaCancelDelete => { cancel_delete_agenda(mut s) }
+        .AgendaDelete { index } => { delete_agenda(mut s, index); s.pending_delete = -1i64 }
+        .AgendaSave => { save_agenda_draft(mut s) }
+        .AgendaCancel => {
+            if s.sound_playing && s.audio_preview { request_stop_audio(mut s) }
+            s.draft.active = false
+            s.draft.error = ""
+            s.pending_delete = -1i64
+            s.confirm_clear_agenda = false
+        }
+        .AgendaTitleChanged { text } => { s.draft.title = text; s.draft.error = ""; s.agenda_saved = false }
+        .AgendaDateChanged { text } => { s.draft.date_text = text; s.draft.error = ""; s.agenda_saved = false }
+        .AgendaTimeChanged { text } => { s.draft.time_text = text; s.draft.error = ""; s.agenda_saved = false }
+        .AgendaCycleKind => {
+            s.draft.kind = if s.draft.kind == .Alarm { .Event } else { .Alarm }
+            if s.draft.kind == .Event {
+                s.draft.timing = .Fixed
+                s.draft.play_sound = false
+                s.draft.sound_path = ""
+                if s.sound_playing && s.audio_preview && s.preview_target == "agenda" {
+                    request_stop_audio(mut s)
+                }
+            } else {
+                s.draft.play_sound = true
+            }
+        }
+        .AgendaCycleCalendar => {
+            cycle_draft_calendar(mut s)
+        }
+        .AgendaCycleRecurrence => {
+            s.draft.recurrence = match s.draft.recurrence {
+                .Once => .Daily
+                .Daily => .Weekly
+                .Weekly => .Yearly
+                .Yearly => .Once
+            }
+        }
+        .AgendaToggleTiming => {
+            if s.draft.kind == .Alarm {
+                s.draft.timing = if s.draft.timing == .BeforeFajr { .Fixed } else { .BeforeFajr }
+            }
+        }
+        .AgendaToggleEnabled => { s.draft.enabled = !s.draft.enabled }
+        .AgendaToggleSound => {
+            if s.draft.kind == .Alarm {
+                s.draft.play_sound = !s.draft.play_sound
+                if !s.draft.play_sound {
+                    s.draft.sound_path = ""
+                    if s.sound_playing && s.audio_preview && s.preview_target == "agenda" {
+                        request_stop_audio(mut s)
+                    }
+                }
+            }
+        }
+        .AgendaPickSound => {
+            if s.draft.active && s.draft.kind == .Alarm && s.draft.play_sound {
+                let path = nanoprayer.app.native_win.pick_audio_file()
+                if path != "" {
+                    s.draft.sound_path = path
+                    s.draft.error = ""
+                }
+            }
+        }
+        .AgendaClearSound => {
+            s.draft.sound_path = ""
+            if s.sound_playing { request_stop_audio(mut s) }
+        }
+        .AgendaFajrMinus => {
+            let v = s.draft.fajr_minutes - 5i64
+            s.draft.fajr_minutes = if v < 0i64 { 0i64 } else { v }
+        }
+        .AgendaFajrPlus => {
+            let v = s.draft.fajr_minutes + 5i64
+            s.draft.fajr_minutes = if v > 180i64 { 180i64 } else { v }
+        }
+        .AgendaPreviewSound => {
+            if s.draft.active && s.draft.kind == .Alarm && s.draft.play_sound {
+                if s.sound_playing && s.audio_preview && s.preview_target == "agenda" {
+                    request_stop_audio(mut s)
+                } else if preview_blocked(s) {
+                    s.status = "Wait for the active alert to finish.".clone()
+                } else {
+                    let path = s.draft.sound_path.clone()
+                    if path != "" {
+                        queue_preview_path(mut s, path, s.global_volume)
+                    } else {
+                        queue_preview_bundled(mut s, 3u8, s.global_volume)
+                    }
+                    s.preview_target = "agenda".clone()
+                    s.preview_slot = 0u64
+                }
+            }
+        }
+        .AgendaRequestClear => {
+            s.confirm_clear_agenda = true
+            s.pending_delete = -1i64
+        }
+        .AgendaCancelClear => {
+            s.confirm_clear_agenda = false
+        }
+        .AgendaConfirmClear => {
+            persist = true
+            if s.sound_playing && s.audio_preview && s.preview_target == "agenda" {
+                request_stop_audio(mut s)
+            }
+            s.agenda.clear()
+            s.draft.active = false
+            s.pending_delete = -1i64
+            s.confirm_clear_agenda = false
+            s.alarm_delivered.clear()
+        }
+        .ClearAgenda => {
+            persist = true
+            if s.sound_playing && s.audio_preview && s.preview_target == "agenda" {
+                request_stop_audio(mut s)
+            }
+            s.agenda.clear()
+            s.draft.active = false
+            s.pending_delete = -1i64
+            s.confirm_clear_agenda = false
+            s.alarm_delivered.clear()
+        }
+        // ---- Statistics ----
+        .ToggleCompleted { index } => {
+            if index < 6u64 { toggle_completed(mut s, index) }
+        }
+        .StatsPeriod { index } => { s.stats_period = index % 5u64 }
+        // ---- Window / tray ----
+        .WindowClose => {
+            if s.tray_ready && s.minimize_to_tray {
+                s.window_hidden = true
+                s.status = "Minimized to tray".clone()
+            } else {
+                cmds.quit()
+            }
+        }
+        .WindowShow => { s.window_hidden = false; s.status = "".clone() }
+        .TrayToggleMute => {
+            persist = true
+            s.muted = !s.muted
+            if s.muted { stop_audio_intent(mut s) }
+            nanoprayer.app.native_win.tray_set_muted(s.muted)
+        }
+        .Quit => { cmds.quit() }
+    }
+    if persist { s.save_requested = true }
+    apply_audio(mut s)
+    apply_notifications(mut s)
+    if s.save_requested {
+        if nanoprayer.app.store.save(s) is .Some(err) {
+            s.save_error = err
+        } else {
+            s.save_error = "".clone()
+            if s.save_flash_ticks == 0u64 {
+                s.save_feedback = "Auto-saved".clone()
+            }
+        }
+        s.save_requested = false
+    }
+}
+
+fn refresh_calendar_selected(mut s: AppState) {
+    if nanoprayer.calendar.valid_ymd(s.cal_year, s.cal_month, s.cal_selected) {
+        let d = nanoprayer.calendar.Date { year: s.cal_year, month: s.cal_month, day: s.cal_selected }
+        s.cal_day = day_for_date(s, d, s.now)
+        if d == s.stats_date {
+            s.cal_day_qiyam = s.qiyam
+        } else {
+            s.cal_day_qiyam = qiyam_for_selected(s, d)
+        }
+    } else {
+        s.cal_day = .None
+        s.cal_day_qiyam = .None
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    provide { ui.WindowHost, nanoprayer.app.native_win.NativeWin } {
+        let r = ui.app.Runner.open<u64, Msg>()
+        defer r.close()
+        let s = initial_state(wall_now())
+        nanoprayer.app.store.load(mut s)
+        ensure_sound_paths(mut s)
+        update_system_theme(mut s)
+        refresh_at(mut s, s.now)
+        refresh_calendar_selected(mut s)
+        let started_hidden = s.start_minimized || nanoprayer.app.native_win.has_cli_flag("--hidden")
+        if nanoprayer.app.native_win.tray_init("NanoPrayer", "NanoPrayer - prayer times") {
+            s.tray_ready = true
+            nanoprayer.app.native_win.tray_set_muted(s.muted)
+            if started_hidden { s.window_hidden = true }
+        } else {
+            s.tray_ready = false
+        }
+        update_tray_tooltip(s)
+        if s.auto_update_check { start_update_check(mut s) }
+        defer nanoprayer.app.native_win.tray_remove()
+        let opened = false
+        let clean = true
+        let logo_path = nanoprayer.app.native_win.asset_path("icon.png")
+        let banner_path = nanoprayer.app.native_win.asset_path("banner.png")
+        let icons_done = false
+        let icons_alert = false
+        defer { if !clean { r.abort_turn() } }
+        while !r.should_exit() {
+            clean = false
+            r.sh.clear()
+            let main_kind = ui.app.WindowKind.Standard {
+                initial_size: ui.app.Size.new(1180.0, 780.0)
+                min: .Some(ui.app.Size.new(980.0, 660.0))
+                visible: !s.window_hidden
+            }
+            let win_theme = if is_light_theme(s) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+            r.sh.window_with(0u64, "NanoPrayer", ui.app.WindowSpec { kind: main_kind, theme: win_theme })
+            r.sh.on_close(Msg.WindowClose)
+            let popup_origin: Option<ui.app.Point> = {
+                let dms: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+                if ui.WindowHost.window_display(r.window_handle(0u64), mut dms) == 1u64 {
+                    let vis = ui.DisplayMetrics.visible_rect(dms[0u64])
+                    let ox = ui.Rect.right(vis) - 450.0
+                    let oy = ui.Rect.bottom(vis) - 290.0
+                    if ox > 0.0f32 && oy > 0.0f32 {
+                        .Some(ui.app.Point.new(ox, oy))
+                    } else {
+                        .None
+                    }
+                } else {
+                    .None
+                }
+            }
+            let popup_kind = ui.app.WindowKind.FloatingPanel {
+                size: ui.app.Size.new(430.0, 270.0)
+                origin: popup_origin
+                visible: s.alert.active
+                focus: .NonActivating
+                close: .Hide
+            }
+            r.sh.window_with(1u64, "NanoPrayer Reminder", ui.app.WindowSpec { kind: popup_kind, theme: win_theme })
+            r.sh.on_close(Msg.RespondAlert { action: .Dismiss })
+            r.sh.every("nano-clock", std.time.seconds(1), Msg.Tick)
+            let scale_milli = (s.font_scale * 1000.0f32).round().to_u64()
+            let _ = r.with_window(0u64, |mut w| { let _ = w.set_ui_scale(scale_milli) })
+            let _ = r.with_window(1u64, |mut w| { let _ = w.set_ui_scale(scale_milli) })
+            r.reconcile_windows()
+            if !opened {
+                if !r.is_open(0u64) { clean = true; return 2u8 }
+                opened = true
+                if r.find_slot(0u64) is .Some(ix) {
+                    let leased = r.take_slot(ix)
+                    if move leased is .Some(lw) {
+                        defer r.restore_slot(ix, move lw)
+                        let logo = nanoprayer.app.art.load_path_info(mut lw.sh, logo_path.clone())
+                        s.logo_img = logo.id
+                        s.logo_w = logo.width
+                        s.logo_h = logo.height
+                        let banner = nanoprayer.app.art.load_path_info(mut lw.sh, banner_path.clone())
+                        s.banner_img = banner.id
+                        s.banner_w = banner.width
+                        s.banner_h = banner.height
+                    }
+                }
+            }
+            if !icons_done || s.alert.active != icons_alert {
+                if nanoprayer.app.native_win.apply_window_icons() {
+                    icons_done = true
+                    icons_alert = s.alert.active
+                }
+            }
+            let pump = r.begin_pre_shell()
+            loop {
+                match move pump {
+                    .Done => {
+                        if r.is_post_route() { break }
+                        if r.check_quit_after_step() { clean = true; return 0u8 }
+                        let qp = r.maybe_queue_quit()
+                        if !(qp is .Done) {
+                            pump = move qp
+                            continue
+                        }
+                        r.reconcile_wakes()
+                        r.begin_post_route()
+                        pump = r.poll_and_begin_route()
+                    }
+                    .Draw { slot } => {
+                        let win_id = r.slot_id(slot)
+                        let leased = r.take_slot(slot)
+                        if move leased is .Some(lw) {
+                            defer r.restore_slot(slot, move lw)
+                            if win_id == 1u64 {
+                                let pal = nanoprayer.app.widgets.palette_for(s)
+                                nanoprayer.app.alert_view.draw(mut lw.session.scene.draft, s, pal)
+                            } else {
+                                draw(s, mut lw.session.scene.draft)
+                            }
+                        }
+                        pump = r.after_draw()
+                    }
+                    .On { slot, msg } => {
+                        let sink = r.begin_on_any(slot)
+                        handle(mut s, move msg, mut sink, wall_now())
+                        pump = r.end_on_any(slot, move sink)
+                    }
+                    .ShellChange { .. } => {
+                        pump = .Done
+                    }
+                }
+            }
+            clean = true
+        }
+        0u8
+    }
+}

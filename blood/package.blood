@@ -1,0 +1,22 @@
+Package {
+    name: "nanoprayer"
+    version: "0.1.22"
+    entry: "nanoprayer.app.main"
+    src: "."
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    // Native Windows shim behind app/native_win.blood: MCI audio (winmm), tray
+    // icon (shell32/user32), beep. Nothing third-party; only OS DLLs.
+    ffi: .Some { value: Ffi {
+        symbols: ["npw_*"]
+        windows: Link {
+            c_sources: ["app/win/native_win_c.c"]
+            include_dirs: ["app/win"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+            libs: ["winmm", "shell32", "user32", "gdi32", "kernel32", "advapi32", "winhttp", "comdlg32", "windowscodecs", "ole32", "uuid"]
+        }
+    } }
+    test_caps: []
+}

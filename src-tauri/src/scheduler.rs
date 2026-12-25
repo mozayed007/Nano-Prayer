@@ -275,6 +275,7 @@ impl Scheduler {
                     file.as_deref(),
                     REMINDER_SOUND,
                     playback_volume(global_volume, reminder.volume),
+                    None,
                 ) {
                     tracing::warn!("Could not play Qiyam reminder audio: {err}");
                 }
@@ -372,18 +373,24 @@ impl Scheduler {
             }
             _ => None,
         };
+        let mut playback = None;
         if let Some((custom, bundled)) = sound {
+            if kind == AlertKind::OnTime && reminder.show_notification {
+                playback = Some(crate::audio::PlaybackStatus::default());
+            }
             let audio = self.app.state::<AudioState>();
             if let Err(error) = audio.0.play_scheduled_sound(
                 custom.as_deref(),
                 bundled,
                 playback_volume(global_volume, reminder.volume),
+                playback.clone(),
             ) {
+                playback = None;
                 tracing::warn!("Could not play prayer alert audio: {error}");
             }
         }
         if reminder.show_notification {
-            let alert = alerts.open(occurrence, kind, title, body, Utc::now());
+            let alert = alerts.open(occurrence, kind, title, body, Utc::now(), playback);
             drop(alerts);
             prayer_alert::present(&self.app, alert);
             tracing::info!(phase = ?kind, prayer = %occurrence.prayer, "Delivered prayer alert");

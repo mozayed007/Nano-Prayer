@@ -1,0 +1,925 @@
+/// Agenda page: events, recurring alarms, and full editor.
+namespace nanoprayer.app.agenda_view
+
+fn tx(lang: str, key: str, fallback: str) -> str {
+    let value = nanoprayer.app.i18n.tr(lang, key)
+    if value == "" || value == key { fallback.clone() } else { value }
+}
+
+fn kind_label(lang: str, k: nanoprayer.agenda.Kind) -> str {
+    if k == .Alarm {
+        tx(lang, "cal_alarm", "Alarm")
+    } else {
+        tx(lang, "cal_event", "Event")
+    }
+}
+
+fn recurrence_label(lang: str, r: nanoprayer.agenda.Recurrence) -> str {
+    match r {
+        .Once => tx(lang, "cal_once", "Once"),
+        .Daily => tx(lang, "cal_daily", "Daily"),
+        .Weekly => tx(lang, "cal_weekly", "Weekly"),
+        .Yearly => tx(lang, "cal_yearly", "Yearly"),
+    }
+}
+
+fn offset_label(lang: str, mins: i64) -> str {
+    if lang == "en" {
+        return nanoprayer.app.fajr_offset_label(mins)
+    }
+    if mins <= 0i64 {
+        return tx(lang, "cal_atFajr", nanoprayer.app.fajr_offset_label(0i64))
+    }
+    let template = tx(lang, "cal_offsetLabel", "{minutes} min before Fajr")
+    let parts = template.split("{minutes}")
+    if parts.len() < 2u64 {
+        return template
+    }
+    let out: Vec<str> = []
+    out.push(parts[0].clone())
+    out.push(std.text.show(mins))
+    out.push(parts[1].clone())
+    for i in 2u64..parts.len() {
+        out.push("{minutes}".clone())
+        out.push(parts[i].clone())
+    }
+    std.text.join(out, "")
+}
+
+fn fmt_minute(minute: i64, clock: nanoprayer.model.ClockFormat) -> str {
+    let total = if minute < 0i64 { 0i64 } else { minute }
+    let h = (total / 60i64) % 24i64
+    let m = total % 60i64
+    let out: Vec<str> = []
+    if clock == .Hour24 {
+        if h < 10i64 { out.push("0") }
+        out.push(std.text.show(h))
+    } else {
+        let h12 = if h % 12i64 == 0i64 { 12i64 } else { h % 12i64 }
+        out.push(std.text.show(h12))
+    }
+    out.push(":")
+    if m < 10i64 { out.push("0") }
+    out.push(std.text.show(m))
+    if clock == .Hour12 {
+        out.push(if h < 12i64 { " AM" } else { " PM" })
+    }
+    std.text.join(out, "")
+}
+
+fn format_item_date(lang: str, item: nanoprayer.agenda.Item) -> str {
+    let month_name = if item.calendar == .Hijri {
+        nanoprayer.app.i18n.hijri_month_name(lang, item.month)
+    } else {
+        nanoprayer.app.i18n.civil_month_name(lang, item.month)
+    }
+    if month_name == "" {
+        nanoprayer.agenda.format_iso(nanoprayer.calendar.Date {
+            year: item.year, month: item.month, day: item.day
+        })
+    } else {
+        "${item.day} ${month_name} ${item.year}"
+    }
+}
+
+fn item_when(lang: str, item: nanoprayer.agenda.Item, clock: nanoprayer.model.ClockFormat) -> str {
+    if item.timing == .BeforeFajr {
+        let mins = if item.fajr_offset < 0i64 { -item.fajr_offset } else { item.fajr_offset }
+        offset_label(lang, mins)
+    } else if item.kind == .Event && item.time_minute < 0i64 {
+        "".clone()
+    } else {
+        fmt_minute(item.time_minute, clock)
+    }
+}
+
+fn basename(path: str) -> str {
+    let p1 = path.split("\\")
+    let last1: str = if p1.len() == 0u64 { "".clone() } else { p1[p1.len() - 1u64].clone() }
+    let p2 = last1.split("/")
+    if p2.len() == 0u64 { last1 } else { p2[p2.len() - 1u64].clone() }
+}
+
+fn today_of(s: nanoprayer.app.AppState) -> nanoprayer.calendar.Date {
+    if s.day is .Some(day) {
+        day.date
+    } else {
+        let zone = nanoprayer.app.active_zone(s)
+        nanoprayer.zone.local_date(zone, s.now)
+    }
+}
+
+fn card_style(mut v: ui.View<nanoprayer.app.Msg>, pal: nanoprayer.app.widgets.Palette, pad: f32) -> ui.StyleId {
+    let base = nanoprayer.app.widgets.surface_style(pal, 16.0)
+    v.style(ui.Style { pad: ui.Insets.all(pad), ..base })
+}
+
+fn caption(mut v: ui.View<nanoprayer.app.Msg>, key: str, label: str, pal: nanoprayer.app.widgets.Palette) {
+    v.text(key, label, v.style(ui.Style {
+        font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD)
+        color: .Some(pal.faint)
+    }))
+}
+
+fn mini_badge(mut v: ui.View<nanoprayer.app.Msg>, key: str, label: str, ink: ui.Color, bg: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(7.0, 2.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }, |mut v| {
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(8.5, ui.FACE_SEMIBOLD)
+            color: .Some(ink)
+        }))
+    })
+}
+
+fn button(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    primary: bool,
+    fill: bool,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { pal.accent } else { pal.surface })
+        hover_bg: .Some(if primary { pal.accent_strong } else { pal.accent_soft })
+        radius: 9.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(if primary { pal.accent } else { pal.divider })
+        hover_border: .Some(if primary { pal.accent_strong } else { pal.accent_border })
+        pad: ui.Insets.xy(12.0, 0.0)
+    })
+    v.row(key, ui.Box {
+        w: if fill { .Fill } else { .Hug }
+        h: .Fixed { pt: 34.0 }
+        align: .Center
+        justify: .Center
+        style: st
+    }, |mut v| {
+        v.on_click(move msg)
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+            color: .Some(if primary { pal.on_accent } else { pal.text })
+        }))
+    })
+}
+
+fn tiny_btn(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    ink: ui.Color,
+    bg: ui.Color,
+    hover_bg: ui.Color,
+    border_c: ui.Color,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover_bg)
+        radius: 8.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(border_c)
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row(key, ui.Box {
+        w: .Hug
+        h: .Fixed { pt: 28.0 }
+        align: .Center
+        justify: .Center
+        style: st
+    }, |mut v| {
+        v.on_click(move msg)
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+            color: .Some(ink)
+        }))
+    })
+}
+
+fn mini_btn(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    ink: ui.Color,
+    hover_bg: ui.Color,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        hover_bg: .Some(hover_bg)
+        radius: 8.0
+        corners: .Squircle
+        pad: ui.Insets.xy(9.0, 5.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }, |mut v| {
+        v.on_click(move msg)
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+            color: .Some(ink)
+        }))
+    })
+}
+
+fn header(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let lang = s.language
+    v.row("agenda-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, |mut v| {
+        v.col("hl", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("h1", tx(lang, "cal_agenda", "Agenda"), v.style(ui.Style {
+                font: ui.Font.sized(29.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            v.text("sub", tx(lang, "cal_locationTime", "Alarms follow the time zone of your selected prayer location."), v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                color: .Some(pal.muted)
+            }))
+        })
+        let cal_st = v.style(ui.Style {
+            bg: .Some(pal.surface)
+            hover_bg: .Some(pal.accent_soft)
+            radius: 9.0
+            corners: .Squircle
+            border_w: 1.0
+            border: .Some(pal.divider)
+            hover_border: .Some(pal.accent_border)
+            pad: ui.Insets.xy(12.0, 0.0)
+        })
+        v.row("open-calendar", ui.Box {
+            w: .Hug
+            h: .Fixed { pt: 32.0 }
+            gap: 6.0
+            align: .Center
+            justify: .Center
+            style: cal_st
+        }, |mut v| {
+            v.on_click(nanoprayer.app.Msg.Go { page: .Calendar })
+            v.text("t", tx(lang, "calendar", "Calendar"), v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            nanoprayer.app.widgets.chevron_right(mut v, "cal-chev", pal.muted)
+        })
+    })
+}
+
+fn preset_chip(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    index: u64,
+    label: str,
+    is_moon: bool,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        hover_bg: .Some(pal.accent_soft)
+        radius: 8.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.divider)
+        hover_border: .Some(pal.accent_border)
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    v.row("preset-${index}", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: st }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.AgendaPreset { index })
+        if is_moon {
+            nanoprayer.app.widgets.crescent_icon(mut v, "p-moon", 13.0, pal.accent)
+        } else {
+            v.text("p-plus", "+", v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                color: .Some(pal.accent)
+            }))
+        }
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+            color: .Some(pal.accent)
+        }))
+    })
+}
+
+fn agenda_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    index: u64,
+    today: nanoprayer.calendar.Date,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let lang = s.language
+    let item = s.agenda[index]
+    let is_today = nanoprayer.agenda.occurs_on(item, today, s.settings.hijri_offset)
+    let pending = s.pending_delete == index.to_i64()
+
+    nanoprayer.app.widgets.divider(mut v, "ag-div-${index}", pal)
+    v.col("agenda-${index}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+        v.row("top-${index}", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            let icon_st = v.style(ui.Style {
+                bg: .Some(pal.accent_soft)
+                border_w: 1.0
+                border: .Some(pal.accent_border)
+                radius: 8.0
+                corners: .Squircle
+            })
+            v.row("item-icon-${index}", ui.Box {
+                w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }
+                align: .Center, justify: .Center, style: icon_st
+            }, |mut v| {
+                if item.kind == .Alarm {
+                    v.canvas("alarm-glyph", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ =>
+                        let ink = pal.accent
+                        let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
+                        c.arc(ui.canvas.Pt.new(8.0, 9.0), 5.0, 0.0, 6.283_185_307_179_586, st)
+                        c.line(ui.canvas.Pt.new(8.0, 6.2), ui.canvas.Pt.new(8.0, 9.2), st)
+                        c.line(ui.canvas.Pt.new(8.0, 9.2), ui.canvas.Pt.new(10.2, 10.6), st)
+                        c.line(ui.canvas.Pt.new(3.3, 4.4), ui.canvas.Pt.new(1.8, 2.6), st)
+                        c.line(ui.canvas.Pt.new(12.7, 4.4), ui.canvas.Pt.new(14.2, 2.6), st)
+                    }
+                } else {
+                    nanoprayer.app.widgets.nav_icon(mut v, .Agenda, pal.accent)
+                }
+            })
+            v.col("text-${index}", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                v.row("title-row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    v.text("title", item.title, v.style(ui.Style {
+                        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+                        color: .Some(if !item.enabled { pal.muted } else { pal.text })
+                    }))
+                    if is_today {
+                        mini_badge(mut v, "today", tx(lang, "today", "Today"), pal.on_accent, pal.accent)
+                    }
+                    if item.recurrence != .Once {
+                        mini_badge(mut v, "rec", recurrence_label(lang, item.recurrence), pal.muted, pal.raised)
+                    }
+                    if !item.enabled {
+                        mini_badge(mut v, "off", tx(lang, "cal_disabled", "Paused"), pal.danger, pal.raised)
+                    }
+                })
+                let when = item_when(lang, item, s.clock)
+                let date = format_item_date(lang, item)
+                let kind_text = kind_label(lang, item.kind)
+                let detail = if when != "" {
+                    "${kind_text} · ${date} · ${when}"
+                } else {
+                    "${kind_text} · ${date}"
+                }
+                v.text("detail", detail, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(pal.muted)
+                }))
+            })
+            if !pending {
+                v.row("actions-${index}", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    tiny_btn(
+                        mut v, "edit-${index}", tx(lang, "cal_edit", "Edit"),
+                        pal.text, pal.surface, pal.accent_soft, pal.divider,
+                        nanoprayer.app.Msg.AgendaEdit { index },
+                    )
+                    mini_btn(
+                        mut v, "del-${index}", tx(lang, "cal_delete", "Delete"),
+                        pal.danger, pal.accent_soft, nanoprayer.app.Msg.AgendaAskDelete { index },
+                    )
+                })
+            }
+        })
+        if pending {
+            let confirm_st = v.style(ui.Style {
+                bg: .Some(ui.Color.mix_srgb(pal.danger, pal.surface, 0.12))
+                radius: 9.0
+                corners: .Squircle
+                border_w: 1.0
+                border: .Some(ui.Color.mix_srgb(pal.danger, pal.border, 0.45))
+                pad: ui.Insets.xy(10.0, 7.0)
+            })
+            v.row("confirm-row-${index}", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: confirm_st }, |mut v| {
+                v.text("confirm", tx(lang, "cal_confirmDelete", "Delete this item?"), v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(pal.text)
+                }))
+                v.space()
+                tiny_btn(
+                    mut v, "confirm-cancel-${index}", tx(lang, "cal_cancel", "Cancel"),
+                    pal.text, pal.raised, pal.accent_soft, pal.border,
+                    nanoprayer.app.Msg.AgendaCancelDelete,
+                )
+                tiny_btn(
+                    mut v, "confirm-del-${index}", tx(lang, "cal_delete", "Delete"),
+                    pal.on_accent, pal.danger, pal.accent_strong,
+                    pal.danger, nanoprayer.app.Msg.AgendaDelete { index },
+                )
+            })
+        }
+    })
+}
+
+fn list_panel(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    today: nanoprayer.calendar.Date,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let lang = s.language
+    let list_st = card_style(mut v, pal, 18.0)
+    v.col("agenda-list-card", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: list_st }, |mut v| {
+        // Inline primary actions + saved status pill
+        v.row("new-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            button(
+                mut v, "new-event", tx(lang, "cal_newEvent", "New event"),
+                true, false, pal, nanoprayer.app.Msg.AgendaNew { kind: 0u64 },
+            )
+            button(
+                mut v, "new-alarm", tx(lang, "cal_newAlarm", "New alarm"),
+                false, false, pal, nanoprayer.app.Msg.AgendaNew { kind: 1u64 },
+            )
+            if s.agenda_saved {
+                let saved_st = v.style(ui.Style {
+                    bg: .Some(ui.Color.mix_srgb(pal.surface, pal.ok, 0.16))
+                    radius: 99.0
+                    corners: .Capsule
+                    border_w: 1.0
+                    border: .Some(pal.ok)
+                    pad: ui.Insets.xy(10.0, 5.0)
+                })
+                v.row("saved-pill", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0, style: saved_st }, |mut v| {
+                    let dot_st = v.style(ui.Style { bg: .Some(pal.ok), corners: .Circle })
+                    v.col("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_st }, |mut v| {
+                        v.decorative()
+                    })
+                    v.text("t", tx(lang, "cal_saved", "Saved"), v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.ok)
+                    }))
+                })
+            }
+            v.space()
+            if s.agenda.len() > 0u64 && !s.confirm_clear_agenda {
+                mini_btn(
+                    mut v, "clear-req", tx(lang, "cal_clear", "Clear agenda"),
+                    pal.muted, pal.raised, nanoprayer.app.Msg.AgendaRequestClear,
+                )
+            }
+        })
+
+        // Inline preset chips matching Tauri's serene top strip
+        v.row("presets-row", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }, |mut v| {
+            preset_chip(mut v, 0u64, tx(lang, "cal_suhoor", "Suhoor"), true, pal)
+            preset_chip(mut v, 1u64, tx(lang, "cal_wird", "Daily Qur'an reading (Wird)"), false, pal)
+            preset_chip(mut v, 2u64, tx(lang, "cal_duha", "Duha prayer"), false, pal)
+        })
+
+        // Inline 2-step confirmation for Clear agenda
+        if s.agenda.len() > 0u64 && s.confirm_clear_agenda {
+            let confirm_st = v.style(ui.Style {
+                bg: .Some(ui.Color.mix_srgb(pal.danger, pal.surface, 0.12))
+                radius: 10.0
+                corners: .Squircle
+                border_w: 1.0
+                border: .Some(ui.Color.mix_srgb(pal.danger, pal.border, 0.45))
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            v.row("clear-confirm", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: confirm_st }, |mut v| {
+                v.text("msg", "Clear all ${s.agenda.len()} agenda items?", v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                    color: .Some(pal.text)
+                }))
+                v.space()
+                tiny_btn(
+                    mut v, "clear-cancel", tx(lang, "cal_cancel", "Cancel"),
+                    pal.text, pal.raised, pal.accent_soft, pal.border,
+                    nanoprayer.app.Msg.AgendaCancelClear,
+                )
+                tiny_btn(
+                    mut v, "clear-ok", tx(lang, "cal_clear", "Clear agenda"),
+                    pal.on_accent, pal.danger, pal.accent_strong, pal.danger,
+                    nanoprayer.app.Msg.AgendaConfirmClear,
+                )
+            })
+        }
+
+        if s.agenda.len() == 0u64 {
+            nanoprayer.app.widgets.divider(mut v, "empty-div", pal)
+            v.text("empty-msg", tx(lang, "cal_empty", "Your saved events and alarms will appear here."), v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                color: .Some(pal.muted)
+            }))
+        } else {
+            v.scroll("agenda-scroll", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+                for i in 0..s.agenda.len() {
+                    agenda_row(mut v, s, i, today, pal)
+                }
+            })
+        }
+    })
+}
+
+fn cycle_chip(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    cap: str,
+    value: str,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+        v.text("cap", cap, v.style(ui.Style {
+            font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD)
+            color: .Some(pal.faint)
+        }))
+        let st = v.style(ui.Style {
+            bg: .Some(pal.raised)
+            hover_bg: .Some(pal.accent_soft)
+            radius: 10.0
+            corners: .Squircle
+            border_w: 1.0
+            border: .Some(pal.border)
+            hover_border: .Some(pal.accent_border)
+            pad: ui.Insets.xy(10.0, 0.0)
+        })
+        v.row("chip", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 34.0 }
+            align: .Center
+            gap: 4.0
+            style: st
+        }, |mut v| {
+            v.on_click(move msg)
+            v.text("v", value, v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                color: .Some(pal.accent)
+            }))
+            v.space()
+            nanoprayer.app.widgets.chevron_right(mut v, "arrow", pal.muted)
+        })
+    })
+}
+
+fn cycle_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    value: str,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        hover_bg: .Some(pal.accent_soft)
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        hover_border: .Some(pal.accent_border)
+        pad: ui.Insets.xy(11.0, 0.0)
+    })
+    v.row(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: 34.0 }
+        align: .Center
+        gap: 8.0
+        style: st
+    }, |mut v| {
+        v.on_click(move msg)
+        v.text("l", label, v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+            color: .Some(pal.muted)
+        }))
+        v.space()
+        v.text("v", value, v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+            color: .Some(pal.accent)
+        }))
+        nanoprayer.app.widgets.chevron_right(mut v, "arrow", pal.muted)
+    })
+}
+
+fn toggle_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        hover_bg: .Some(pal.accent_soft)
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        hover_border: .Some(pal.accent_border)
+        pad: ui.Insets.xy(11.0, 0.0)
+    })
+    v.row(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: 34.0 }
+        align: .Center
+        gap: 8.0
+        style: st
+    }, |mut v| {
+        v.on_click(move msg)
+        v.text("l", label, v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+            color: .Some(pal.text)
+        }))
+        v.space()
+        let track_st = v.style(ui.Style {
+            bg: .Some(if checked { pal.accent } else { pal.border })
+            radius: 99.0
+            corners: .Capsule
+            pad: ui.Insets.all(3.0)
+        })
+        v.row("track", ui.Box {
+            w: .Fixed { pt: 32.0 }
+            h: .Fixed { pt: 18.0 }
+            align: .Center
+            justify: if checked { .End } else { .Start }
+            style: track_st
+        }, |mut v| {
+            let knob_st = v.style(ui.Style {
+                bg: .Some(if checked { pal.on_accent } else { pal.surface })
+                radius: 99.0
+                corners: .Circle
+            })
+            v.col("knob", ui.Box {
+                w: .Fixed { pt: 12.0 }
+                h: .Fixed { pt: 12.0 }
+                style: knob_st
+            }, |mut v| {
+                v.decorative()
+            })
+        })
+    })
+}
+
+fn sound_box(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let lang = s.language
+    let d = s.draft
+    let st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        pad: ui.Insets.all(9.0)
+    })
+    v.col("ed-sound-box", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: st }, |mut v| {
+        v.row("sound-top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let name = if d.sound_path == "" {
+                tx(lang, "cal_builtInSound", "Built-in sound")
+            } else {
+                basename(d.sound_path)
+            }
+            v.text("name", name, v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            v.space()
+            let preview_label = if s.sound_playing {
+                tx(lang, "cal_stopPreview", "Stop preview")
+            } else {
+                tx(lang, "cal_preview", tx(lang, "preview", "Preview"))
+            }
+            tiny_btn(
+                mut v, "ed-preview", preview_label,
+                if s.sound_playing { pal.on_accent } else { pal.accent },
+                if s.sound_playing { pal.accent } else { pal.accent_soft },
+                if s.sound_playing { pal.accent_strong } else { pal.raised },
+                if s.sound_playing { pal.accent } else { pal.accent_border },
+                nanoprayer.app.Msg.AgendaPreviewSound,
+            )
+        })
+        v.row("sound-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            let has_custom = d.sound_path != ""
+            button(
+                mut v, "ed-choose", tx(lang, "cal_chooseSound", "Choose audio file"),
+                false, true, pal, nanoprayer.app.Msg.AgendaPickSound,
+            )
+            if has_custom {
+                tiny_btn(
+                    mut v, "ed-reset", tx(lang, "cal_reset", "Reset"),
+                    pal.muted, pal.surface, pal.accent_soft, pal.border,
+                    nanoprayer.app.Msg.AgendaClearSound,
+                )
+            }
+        })
+    })
+}
+
+fn editor(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let lang = s.language
+    let d = s.draft
+    let heading = if d.edit_index >= 0i64 {
+        if d.kind == .Alarm {
+            tx(lang, "cal_editAlarm", "Edit alarm")
+        } else {
+            tx(lang, "cal_editEvent", "Edit event")
+        }
+    } else {
+        if d.kind == .Alarm {
+            tx(lang, "cal_newAlarm", "New alarm")
+        } else {
+            tx(lang, "cal_newEvent", "New event")
+        }
+    }
+    let st = card_style(mut v, pal, 16.0)
+    let err_lower = d.error.lower()
+    let date_error = d.error != "" && err_lower.contains("date")
+    let time_error = d.error != "" && err_lower.contains("time")
+    let title_error = d.error != "" && err_lower.contains("title")
+
+    let title_field_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, title_error))
+    let date_field_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, date_error))
+    let time_field_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, time_error))
+
+    v.col("agenda-editor", ui.Box { w: .Fill, h: .Fill, min_w: 290.0, gap: 10.0, style: st }, |mut v| {
+        v.row("ed-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+            v.text("t", heading, v.style(ui.Style {
+                font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            v.space()
+            let kind_ink = if d.kind == .Alarm { pal.gold } else { pal.accent }
+            let pill_st = v.style(ui.Style {
+                bg: .Some(pal.accent_soft)
+                hover_bg: .Some(pal.raised)
+                radius: 99.0
+                corners: .Capsule
+                border_w: 1.0
+                border: .Some(pal.accent_border)
+                pad: ui.Insets.xy(9.0, 4.0)
+            })
+            v.row("kind-pill", ui.Box { w: .Hug, h: .Hug, style: pill_st }, |mut v| {
+                v.on_click(nanoprayer.app.Msg.AgendaCycleKind)
+                v.text("k", kind_label(lang, d.kind), v.style(ui.Style {
+                    font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD)
+                    color: .Some(kind_ink)
+                }))
+            })
+            let en_st = v.style(ui.Style {
+                bg: .Some(if d.enabled { pal.accent_soft } else { pal.raised })
+                hover_bg: .Some(pal.raised)
+                radius: 99.0
+                corners: .Capsule
+                border_w: 1.0
+                border: .Some(if d.enabled { pal.accent } else { pal.border })
+                pad: ui.Insets.xy(9.0, 4.0)
+            })
+            v.row("enabled-pill", ui.Box { w: .Hug, h: .Hug, style: en_st }, |mut v| {
+                v.on_click(nanoprayer.app.Msg.AgendaToggleEnabled)
+                v.text("t", if d.enabled { tx(lang, "cal_enabled", "Enabled") } else { tx(lang, "cal_disabled", "Paused") }, v.style(ui.Style {
+                    font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD)
+                    color: .Some(if d.enabled { pal.accent } else { pal.muted })
+                }))
+            })
+        })
+        v.scroll("ed-scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+            caption(mut v, "cap-title", tx(lang, "cal_title", "Title"), pal)
+            v.field("draft-title", "", d.title, ui.FieldSpec {
+                h: .Fixed { pt: 36.0 }
+                style: title_field_st
+            }, |move text| nanoprayer.app.Msg.AgendaTitleChanged { text: move text })
+
+            v.row("ed-chips", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                let cal_value = if d.calendar == .Hijri {
+                    tx(lang, "cal_hijri", "Hijri")
+                } else {
+                    tx(lang, "cal_gregorian", "Gregorian")
+                }
+                cycle_chip(
+                    mut v, "ed-cal", tx(lang, "cal_calendar", "Calendar"), cal_value,
+                    pal, nanoprayer.app.Msg.AgendaCycleCalendar,
+                )
+                cycle_chip(
+                    mut v, "ed-rec", tx(lang, "cal_recurrence", "Repeat"), recurrence_label(lang, d.recurrence),
+                    pal, nanoprayer.app.Msg.AgendaCycleRecurrence,
+                )
+            })
+
+            if d.calendar == .Hijri {
+                caption(mut v, "cap-date", "HIJRI DATE (YYYY-MM-DD)", pal)
+            } else {
+                caption(mut v, "cap-date", "DATE (YYYY-MM-DD)", pal)
+            }
+            v.field("draft-date", "", d.date_text, ui.FieldSpec {
+                h: .Fixed { pt: 36.0 }
+                style: date_field_st
+            }, |move text| nanoprayer.app.Msg.AgendaDateChanged { text: move text })
+            if date_error {
+                v.text("date-hint", tx(lang, "cal_invalidDate", "Enter a valid date."), v.style(ui.Style {
+                    font: ui.Font.sized(10.0, ui.FACE_MEDIUM)
+                    color: .Some(pal.danger)
+                }))
+            }
+
+            if d.kind == .Alarm {
+                let timing_value = if d.timing == .BeforeFajr {
+                    tx(lang, "cal_beforeFajr", "Before Fajr")
+                } else {
+                    tx(lang, "cal_fixedTime", "At a set time")
+                }
+                cycle_row(
+                    mut v, "ed-timing", tx(lang, "cal_timing", "Timing"), timing_value,
+                    pal, nanoprayer.app.Msg.AgendaToggleTiming,
+                )
+            }
+
+            if d.kind == .Alarm && d.timing == .BeforeFajr {
+                let mins = if d.fajr_minutes < 0i64 {
+                    0i64
+                } else if d.fajr_minutes > 180i64 {
+                    180i64
+                } else {
+                    d.fajr_minutes
+                }
+                let fajr_st = v.style(ui.Style {
+                    bg: .Some(pal.raised)
+                    radius: 10.0
+                    corners: .Squircle
+                    border_w: 1.0
+                    border: .Some(pal.border)
+                    pad: ui.Insets.xy(11.0, 6.0)
+                })
+                v.row("ed-fajr", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: fajr_st }, |mut v| {
+                    v.col("fajr-txt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                        v.text("l", tx(lang, "cal_fajrMinutes", "Minutes before Fajr"), v.style(ui.Style {
+                            font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD)
+                            color: .Some(pal.faint)
+                        }))
+                        v.text("v", offset_label(lang, mins), v.style(ui.Style {
+                            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                            color: .Some(pal.accent)
+                        }))
+                    })
+                    tiny_btn(
+                        mut v, "fajr-minus", "-",
+                        pal.text, pal.surface, pal.accent_soft, pal.border,
+                        nanoprayer.app.Msg.AgendaFajrMinus,
+                    )
+                    tiny_btn(
+                        mut v, "fajr-plus", "+",
+                        pal.text, pal.surface, pal.accent_soft, pal.border,
+                        nanoprayer.app.Msg.AgendaFajrPlus,
+                    )
+                })
+            } else {
+                let time_cap = if d.kind == .Event {
+                    "TIME (HH:MM, OPTIONAL)"
+                } else {
+                    "TIME (HH:MM)"
+                }
+                caption(mut v, "cap-time", time_cap, pal)
+                v.field("draft-time", "", d.time_text, ui.FieldSpec {
+                    h: .Fixed { pt: 36.0 }
+                    style: time_field_st
+                }, |move text| nanoprayer.app.Msg.AgendaTimeChanged { text: move text })
+            }
+
+            if d.kind == .Alarm {
+                toggle_row(
+                    mut v, "ed-sound", tx(lang, "cal_playSound", "Play a sound"), d.play_sound,
+                    pal, nanoprayer.app.Msg.AgendaToggleSound,
+                )
+                if d.play_sound {
+                    sound_box(mut v, s, pal)
+                }
+            }
+
+            if d.error != "" && !date_error {
+                v.text("ed-error", d.error, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(pal.danger)
+                }))
+            }
+        })
+        v.row("ed-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            button(
+                mut v, "ed-cancel", tx(lang, "cal_cancel", "Cancel"),
+                false, false, pal, nanoprayer.app.Msg.AgendaCancel,
+            )
+            button(
+                mut v, "ed-save", tx(lang, "save", "Save"),
+                true, true, pal, nanoprayer.app.Msg.AgendaSave,
+            )
+        })
+    })
+}
+
+pub fn draw(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let today = today_of(s)
+    v.col("agenda-page", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        header(mut v, s, pal)
+        if s.draft.active {
+            let cols: [ui.GridTrack; 2] = [.Fr { n: 1.14 }, .Fr { n: 1.0 }]
+            v.grid("agenda-grid", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, cols, |mut v| {
+                list_panel(mut v, s, today, pal)
+                editor(mut v, s, pal)
+            })
+        } else {
+            list_panel(mut v, s, today, pal)
+        }
+    })
+}

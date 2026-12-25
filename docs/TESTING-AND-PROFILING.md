@@ -14,7 +14,7 @@ bun run check:all
 bun run tauri:build --ci --no-sign -- --locked
 ```
 
-The `check:all` script builds the frontend, checks TypeScript, runs `bun run test:sky`, and tests the locked Rust workspace. The desktop command builds `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/` without updater signatures. See the [v0.1.21 checklist](PRERELEASE-0.1.21.md#release-checklist) and [release history](RELEASE-HISTORY.md).
+The `check:all` script builds the frontend, checks TypeScript, runs `bun run test:sky`, and tests the locked Rust workspace. The desktop command builds `target/release/nano-pray-reminder.exe` and an x64 NSIS installer in `target/release/bundle/nsis/` without updater signatures. See the [v0.1.22 checklist](PRERELEASE-0.1.22.md#release-checklist) and [release history](RELEASE-HISTORY.md).
 
 ### Verify the Windows package
 
@@ -52,11 +52,26 @@ Use a disposable Windows account or VM for package tests. An executable launched
 | Notifications and audio | Trigger before, on-time, and after reminders through the native scheduler. Test notification on/off, mute, quiet hours, built-in and custom sounds, audible output, and one delivery per occurrence. Trigger an Agenda alarm with the main window hidden and after restarting during its grace window. Agenda uses a Windows notification. |
 | Save and restart | Set master volume to 50%, Asr to 40%, Before Prayer to 7 minutes, and After Prayer to 3 minutes. Save, quit, and reopen. Verify both sliders, switches, and offsets. Change the theme while the form is open and verify both changes survive Save. |
 | Prayer sound selection | Give Asr a legacy path to the bundled Fajr recording. Verify the standard Adhan after reload and the Fajr Adhan at Fajr. Check that a separately chosen recording survives. Compare preview and scheduled gain at 20%, then at zero on each slider. |
-| Standalone prayer alert | Trigger a scheduled alert with the app in the tray and another application in front. Verify the popup stays above windowed and borderless apps without taking input focus on show or click. In exclusive fullscreen, check the other display or Windows notification. Compare the native and in-app cards in light and dark themes, and check that the app still has a single WebView. |
+| Standalone prayer alert | Trigger a scheduled alert with the app in the tray and another application in front, and also with the main window focused. Verify the popup appears on the primary display, re-asserts `HWND_TOPMOST` without taking input focus on show or click, and for on-time alerts stays visible for the full Adhan playback duration (with a 60-second fallback if playback fails). Compare the native and in-app cards in light and dark themes, and check that the app still has a single WebView. |
 | Prayer alert repeats | Choose Remind in 5 min on an on-time alert. Verify the configured After Prayer alert for that occurrence is replaced, the repeat arrives five minutes after each click, and the sixth repeat offers I Prayed and Dismiss. Check that both actions end the chain and that the next occurrence uses the saved settings. |
 | Window lifecycle | Verify title-bar minimize and restore, close to tray, tray Show and Quit, hidden startup, and exit with close to tray disabled. The clock should pause when hidden and refresh on restore. |
-| Installer and upgrade | Install as a normal user and upgrade a v0.1.20 fixture and, separately, a legacy v0.1.6 fixture. Confirm locations, sound paths, settings, completion history, and uninstall. Test the installer and portable launch independently. |
+| Installer and upgrade | Install as a normal user and upgrade a v0.1.21 fixture and, separately, a legacy v0.1.6 fixture. Confirm locations, sound paths, settings, completion history, and uninstall. Test the installer and portable launch independently. |
 | Updates | Check About against stable and prerelease responses. Verify download links and the manual steps. Exercise a signed updater if the release advertises in-app installation. |
+
+## Native Blood Edition verification and packaging
+
+Run from `blood/` with the Blood 0.0.19 toolchain (`C:\Users\MoZayed\.blood\0.0.19-local`, `BLOOD_STD_STORE=C:\Users\MoZayed\.blood\0.0.19-local\std-store`) and NSIS 3 (`makensis.exe`):
+
+```powershell
+blood test
+blood check app/main.blood --all-errors
+pwsh -NoProfile -File .\scripts\package-release.ps1 -Version 0.1.22
+```
+
+- **Unit and type checks:** Confirm `blood test` passes 100/100 tests and `blood check app/main.blood --all-errors` prints `ok: check`.
+- **Packaging outputs:** `package-release.ps1` produces `release-assets/v0.1.22/NanoPrayer_v0.1.22_blood_portable.exe` and `release-assets/v0.1.22/NanoPrayer_v0.1.22_blood_setup.exe`, verifying PE32+ x64 Windows GUI subsystem (`Subsystem = 2`), `VersionInfo` `0.1.22`, and all five embedded `RT_RCDATA` assets (`101..105`) against `blood/assets/*` byte lengths.
+- **Solo portable `.exe` check:** Copy `NanoPrayer_v0.1.22_blood_portable.exe` into an empty directory with isolated `APPDATA` and `LOCALAPPDATA` (no external `assets/` folder). Verify Today Dark/Light/Sky Preview (`1200x830`) and `980x660` minimum window size render cleanly, icons and About banner decode purely in memory (`0` `.png` temp files written), and previewing an Adhan extracts the matching MP3 once into `%LOCALAPPDATA%\NanoPrayer\assets\` with clean MCI playback and stop.
+- **NSIS setup wizard check:** Launch `NanoPrayer_v0.1.22_blood_setup.exe`, confirm the wizard title (`NanoPrayer (Native Blood Edition) 0.1.22 Setup`) and embedded icon, and verify clean exit or isolated install/uninstall (preserving `%APPDATA%\NanoPrayer\settings.conf`).
 
 ## Gaming test matrix
 

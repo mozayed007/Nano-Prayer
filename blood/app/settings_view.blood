@@ -1,0 +1,1775 @@
+/// The Settings page: unified Tauri v0.1.21 shell with vertical tab rail,
+/// persistent Save/status bar, and 6 calm single-column settings panes.
+namespace nanoprayer.app.settings_view
+
+fn signed_minutes(minutes: i64) -> str {
+    if minutes >= 0i64 {
+        "+${minutes} min"
+    } else {
+        "${minutes} min"
+    }
+}
+
+fn signed_days(days: i64) -> str {
+    let unit = if days == 1i64 || days == -1i64 { "day" } else { "days" }
+    if days > 0i64 {
+        "+${days} ${unit}"
+    } else {
+        "${days} ${unit}"
+    }
+}
+
+fn madhab_label(m: nanoprayer.prayer.AsrMadhab) -> str {
+    match m {
+        .Shafi => "Shafi'i (standard)"
+        .Hanafi => "Hanafi (later Asr)"
+    }
+}
+
+fn high_latitude_label(r: nanoprayer.prayer.HighLatitudeRule) -> str {
+    match r {
+        .MiddleOfTheNight => "Middle of the night"
+        .SeventhOfTheNight => "One-seventh of the night"
+        .TwilightAngle => "Twilight angle"
+    }
+}
+
+fn theme_label(lang: str, mode: nanoprayer.app.AppearanceMode) -> str {
+    match mode {
+        .System => nanoprayer.app.i18n.tr(lang, "system")
+        .Light => nanoprayer.app.i18n.tr(lang, "light")
+        .Dark => nanoprayer.app.i18n.tr(lang, "dark")
+    }
+}
+
+fn clock_label(clock: nanoprayer.model.ClockFormat) -> str {
+    if clock == .Hour24 { "24-hour" } else { "12-hour" }
+}
+
+fn tx(s: nanoprayer.app.AppState, key: str) -> str {
+    nanoprayer.app.i18n.tr(s.language, key)
+}
+
+fn pct_int(v: f32) -> i64 {
+    (v * 100.0f32 + 0.5f32).to_i64()
+}
+
+fn hour_label(h: u8) -> str {
+    let hi = h.to_i64()
+    if hi < 10i64 { "0${hi}:00" } else { "${hi}:00" }
+}
+
+fn prayer_name_key(p: nanoprayer.prayer.Prayer) -> str {
+    match p {
+        .Fajr => "prayerFajr"
+        .Sunrise => "prayerSunrise"
+        .Dhuhr => "prayerDhuhr"
+        .Asr => "prayerAsr"
+        .Maghrib => "prayerMaghrib"
+        .Isha => "prayerIsha"
+    }
+}
+
+fn prayer_name(lang: str, p: nanoprayer.prayer.Prayer) -> str {
+    nanoprayer.app.i18n.tr(lang, prayer_name_key(p))
+}
+
+fn file_name(path: str) -> str {
+    let last = -1i64
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == 92u8 || b == 47u8 {
+            last = i.to_i64()
+        }
+    }
+    let start = if last < 0i64 { 0u64 } else { (last + 1i64).to_u64() }
+    if start >= path.len() {
+        path.clone()
+    } else {
+        path[start..path.len()].clone()
+    }
+}
+
+fn default_adhan_label(slot: u8) -> str {
+    if slot == 0u8 {
+        "Default Fajr Adhan"
+    } else if slot < 6u8 {
+        "Default Standard Adhan"
+    } else {
+        "Default Classic Alarm"
+    }
+}
+
+fn audio_status_text(s: nanoprayer.app.AppState) -> str {
+    let name = s.audio_playing_name.clone()
+    if s.sound_playing {
+        let state = if s.audio_paused { "Paused" } else { "Playing" }
+        if name != "" { "${state}: ${name}" } else { "Audio ${state.lower()}" }
+    } else if s.audio_status != "" {
+        if name != "" { "${s.audio_status}: ${name}" } else { s.audio_status.clone() }
+    } else {
+        "Audio is idle."
+    }
+}
+
+fn lang_matches(info: nanoprayer.app.i18n.LangInfo, query: str) -> bool {
+    if query == "" {
+        true
+    } else {
+        info.code.lower().contains(query) || info.english.lower().contains(query) || info.native.lower().contains(query)
+    }
+}
+
+fn preset_hex_text(i: u64) -> str {
+    match i % 6u64 {
+        0u64 => "#7891df"
+        1u64 => "#31a9ad"
+        2u64 => "#d9943d"
+        3u64 => "#d97b92"
+        4u64 => "#9b7fe0"
+        _ => "#4f9dd9"
+    }
+}
+
+fn reminder_slot_name(s: nanoprayer.app.AppState, slot: u8) -> str {
+    nanoprayer.app.localized_slot_name(s.language, slot)
+}
+
+fn accent_color(i: u64) -> ui.Color {
+    match i % 6u64 {
+        0u64 => ui.Color.from_rgb(0x7891dfu32, 1.0)
+        1u64 => ui.Color.from_rgb(0x31a9adu32, 1.0)
+        2u64 => ui.Color.from_rgb(0xd9943du32, 1.0)
+        3u64 => ui.Color.from_rgb(0xd97b92u32, 1.0)
+        4u64 => ui.Color.from_rgb(0x9b7fe0u32, 1.0)
+        _ => ui.Color.from_rgb(0x4f9dd9u32, 1.0)
+    }
+}
+
+fn accent_name(i: u64) -> str {
+    match i % 6u64 {
+        0u64 => "Indigo"
+        1u64 => "Teal"
+        2u64 => "Amber"
+        3u64 => "Rose"
+        4u64 => "Violet"
+        _ => "Blue"
+    }
+}
+
+fn group_style(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    pal: nanoprayer.app.widgets.Palette,
+    pad: f32,
+) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(pal.raised)
+        radius: 12.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        pad: ui.Insets.all(pad)
+    })
+}
+
+fn city_matches(c: nanoprayer.cities.City, query: str) -> bool {
+    if query == "" {
+        true
+    } else {
+        c.name.lower().contains(query) || c.country.lower().contains(query)
+    }
+}
+
+fn section_head(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    title: str,
+    hint: str,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+        v.text("caption", title, v.style(ui.Style {
+            font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+            color: .Some(pal.text)
+        }))
+        v.space()
+        if hint != "" {
+            v.text("hint", hint, v.style(ui.Style {
+                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                color: .Some(pal.faint)
+            }))
+        }
+    })
+}
+
+fn primary_button(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    enabled: bool,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        hover_bg: if enabled { .Some(pal.accent_strong) } else { .None }
+        radius: 10.0
+        corners: .Squircle
+        pad: ui.Insets.xy(16.0, 0.0)
+        opacity: if enabled { 1.0 } else { 0.50 }
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
+        if enabled { v.on_click(move msg) }
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+            color: .Some(pal.on_accent)
+        }))
+    })
+}
+
+fn soft_accent_button(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    enabled: bool,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.accent_soft)
+        hover_bg: if enabled { .Some(ui.Color.mix_srgb(pal.accent_soft, pal.accent, 0.14)) } else { .None }
+        radius: 9.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.accent_border)
+        pad: ui.Insets.xy(12.0, 0.0)
+        opacity: if enabled { 1.0 } else { 0.48 }
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
+        if enabled { v.on_click(move msg) }
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+            color: .Some(pal.accent)
+        }))
+    })
+}
+
+fn neutral_button(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    enabled: bool,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        hover_bg: if enabled { .Some(pal.accent_soft) } else { .None }
+        radius: 9.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        pad: ui.Insets.xy(12.0, 0.0)
+        opacity: if enabled { 1.0 } else { 0.48 }
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
+        if enabled { v.on_click(move msg) }
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+            color: .Some(if enabled { pal.text } else { pal.muted })
+        }))
+    })
+}
+
+fn step_button(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    glyph: str,
+    pal: nanoprayer.app.widgets.Palette,
+    enabled: bool,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        hover_bg: if enabled { .Some(pal.accent_soft) } else { .None }
+        radius: 8.0
+        corners: .Rounded
+        border_w: 1.0
+        border: .Some(pal.border)
+        opacity: if enabled { 1.0 } else { 0.36 }
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, style: st }, |mut v| {
+        if enabled { v.on_click(move msg) }
+        v.text_box("glyph", glyph, .Fill, .Hug, v.style(ui.Style {
+            font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
+            color: .Some(if enabled { pal.text } else { pal.faint })
+        }))
+    })
+}
+
+fn stepper(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    value: str,
+    ink: ui.Color,
+    pal: nanoprayer.app.widgets.Palette,
+    minus_ok: bool,
+    plus_ok: bool,
+    move minus_msg: nanoprayer.app.Msg,
+    move plus_msg: nanoprayer.app.Msg,
+) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+        step_button(mut v, "minus", "-", pal, minus_ok, move minus_msg)
+        v.text_box("value", value, .Fixed { pt: 70.0 }, .Hug, v.style(ui.Style {
+            font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+            color: .Some(ink)
+        }))
+        step_button(mut v, "plus", "+", pal, plus_ok, move plus_msg)
+    })
+}
+
+fn volume_bar_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    level: f32,
+    pal: nanoprayer.app.widgets.Palette,
+    move minus_msg: nanoprayer.app.Msg,
+    move plus_msg: nanoprayer.app.Msg,
+) {
+    let pct = pct_int(level)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(4.0, 2.0) })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, gap: 10.0, style: st }, |mut v| {
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            color: .Some(pal.text)
+        }))
+        v.space()
+        step_button(mut v, "vol-minus", "-", pal, pct > 0i64, move minus_msg)
+        v.col("vol-bar-wrap", ui.Box { w: .Fixed { pt: 112.0 }, h: .Hug }, |mut v| {
+            nanoprayer.app.widgets.progress_track(mut v, "vol-bar", level, pal.accent, pal, 6.0)
+        })
+        step_button(mut v, "vol-plus", "+", pal, pct < 100i64, move plus_msg)
+        v.text_box("vol-pct", "${pct}%", .Fixed { pt: 38.0 }, .Hug, v.style(ui.Style {
+            font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Right)
+            color: .Some(if pct != 70i64 { pal.accent } else { pal.text })
+        }))
+    })
+}
+
+fn setting_click_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    value: str,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        hover_bg: .Some(pal.surface)
+        radius: 9.0
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0, style: st }, |mut v| {
+        v.on_click(move msg)
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            color: .Some(pal.text)
+        }))
+        v.space()
+        v.text("value", value, v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+            color: .Some(pal.accent)
+        }))
+        nanoprayer.app.widgets.chevron_right(mut v, "chev", pal.muted)
+    })
+}
+
+fn value_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    value: str,
+    ink: ui.Color,
+    pal: nanoprayer.app.widgets.Palette,
+    minus_ok: bool,
+    plus_ok: bool,
+    move minus_msg: nanoprayer.app.Msg,
+    move plus_msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0, style: st }, |mut v| {
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            color: .Some(pal.text)
+        }))
+        v.space()
+        stepper(mut v, "stepper", value, ink, pal, minus_ok, plus_ok, move minus_msg, move plus_msg)
+    })
+}
+
+fn toggle_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        hover_bg: .Some(pal.surface)
+        radius: 9.0
+        pad: ui.Insets.xy(8.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0, style: st }, |mut v| {
+        v.on_click(move msg)
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            color: .Some(pal.text)
+        }))
+        v.space()
+        let track_st = v.style(ui.Style {
+            bg: .Some(if checked { pal.accent } else { pal.border })
+            radius: 99.0
+            corners: .Capsule
+            pad: ui.Insets.all(2.0)
+        })
+        v.row("toggle", ui.Box {
+            w: .Fixed { pt: 36.0 }
+            h: .Fixed { pt: 20.0 }
+            align: .Center
+            justify: if checked { .End } else { .Start }
+            style: track_st
+        }, |mut v| {
+            let knob_st = v.style(ui.Style {
+                bg: .Some(if checked { pal.on_accent } else { pal.muted })
+                corners: .Circle
+            })
+            v.col("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob_st }, |mut v| {
+                v.decorative()
+            })
+        })
+    })
+}
+
+fn toggle_chip(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    pal: nanoprayer.app.widgets.Palette,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if checked { pal.accent_soft } else { pal.surface })
+        hover_bg: .Some(pal.accent_soft)
+        radius: 99.0
+        corners: .Capsule
+        border_w: 1.0
+        border: .Some(if checked { pal.accent_border } else { pal.border })
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 7.0, style: st }, |mut v| {
+        v.on_click(move msg)
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+            color: .Some(if checked { pal.accent } else { pal.muted })
+        }))
+        let track_st = v.style(ui.Style {
+            bg: .Some(if checked { pal.accent } else { pal.border })
+            radius: 99.0
+            corners: .Capsule
+            pad: ui.Insets.all(2.0)
+        })
+        v.row("track", ui.Box {
+            w: .Fixed { pt: 26.0 }
+            h: .Fixed { pt: 14.0 }
+            align: .Center
+            justify: if checked { .End } else { .Start }
+            style: track_st
+        }, |mut v| {
+            let knob_st = v.style(ui.Style {
+                bg: .Some(if checked { pal.on_accent } else { pal.muted })
+                corners: .Circle
+            })
+            v.col("knob", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: knob_st }, |mut v| {
+                v.decorative()
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tab 0: Location
+// ---------------------------------------------------------------------------
+
+fn city_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    i: u64,
+    c: nanoprayer.cities.City,
+    current: bool,
+    current_tag: str,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let row_st = v.style(ui.Style {
+        bg: if current { .Some(pal.accent_soft) } else { .None }
+        hover_bg: if current { .None } else { .Some(pal.raised) }
+        radius: 9.0
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    v.row("city-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 8.0, style: row_st }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.SelectCity { index: i })
+        v.text("name", c.name, v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+            color: .Some(if current { pal.accent } else { pal.text })
+        }))
+        v.text("country", c.country, v.style(ui.Style {
+            font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+            color: .Some(pal.muted)
+        }))
+        if current {
+            let tag_st = v.style(ui.Style {
+                bg: .Some(pal.accent)
+                radius: 99.0
+                corners: .Capsule
+                pad: ui.Insets.xy(6.0, 2.0)
+            })
+            v.row("tag", ui.Box { w: .Hug, h: .Hug, align: .Center, style: tag_st }, |mut v| {
+                v.text("t", current_tag, v.style(ui.Style {
+                    font: ui.Font.sized(8.5, ui.FACE_SEMIBOLD)
+                    color: .Some(pal.on_accent)
+                }))
+            })
+        }
+        v.space()
+        v.text("tz", c.timezone, v.style(ui.Style {
+            font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+            color: .Some(pal.faint)
+        }))
+    })
+}
+
+fn location_picker(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        radius: 12.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        pad: ui.Insets.all(12.0)
+    })
+    v.col("city-picker", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st }, |mut v| {
+        v.row("picker-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            v.text("title", tx(s, "chooseLocation"), v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            v.space()
+            neutral_button(mut v, "close-picker", "Close", true, pal, nanoprayer.app.Msg.CloseLocation)
+        })
+        let field_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, false))
+        v.field("city-search", tx(s, "searchCities"), s.search, ui.FieldSpec {
+            h: .Fixed { pt: 36.0 }
+            style: field_st
+        }, |move query: str| -> nanoprayer.app.Msg {
+            nanoprayer.app.Msg.SearchChanged { query: query }
+        })
+
+        let query = s.search.trim().lower()
+        let total_matches = 0i64
+        for i in 0..s.cities.len() {
+            if city_matches(s.cities[i], query) { total_matches += 1i64 }
+        }
+        let shown = 0i64
+        let current_tag = tx(s, "current")
+        for i in 0..s.cities.len() {
+            if shown < 8i64 {
+                let c = s.cities[i]
+                if city_matches(c, query) {
+                    shown += 1i64
+                    city_row(mut v, i, c, i == s.city_index, current_tag, pal)
+                }
+            }
+        }
+        if total_matches == 0i64 {
+            v.text("no-matches", "No cities match your search.", v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                color: .Some(pal.muted)
+            }))
+        } else if total_matches > 8i64 {
+            v.text("more-matches", "Showing 8 of ${total_matches} cities · type to narrow results", v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                color: .Some(pal.faint)
+            }))
+        }
+    })
+}
+
+fn quick_city(mut v: ui.View<nanoprayer.app.Msg>, key: str, index: u64, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    if index >= s.cities.len() { return }
+    let c = s.cities[index]
+    let current = index == s.city_index
+    let st = v.style(ui.Style {
+        bg: if current { .Some(pal.accent_soft) } else { .Some(pal.surface) }
+        hover_bg: .Some(pal.accent_soft)
+        border_w: 1.0
+        border: .Some(if current { pal.accent_border } else { pal.border })
+        radius: 10.0
+        corners: .Squircle
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: st }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.SelectCity { index })
+        v.text("name", c.name, v.style(ui.Style {
+            font: ui.Font.sized(12.0, if current { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+            color: .Some(if current { pal.accent } else { pal.text })
+        }))
+        v.text("country", c.country, v.style(ui.Style {
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR)
+            color: .Some(pal.muted)
+        }))
+    })
+}
+
+fn saved_location_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    pos: u64,
+    idx: u64,
+    c: nanoprayer.cities.City,
+    current: bool,
+    can_remove: bool,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let row_st = v.style(ui.Style {
+        bg: if current { .Some(pal.accent_soft) } else { .Some(pal.surface) }
+        hover_bg: .Some(pal.accent_soft)
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(if current { pal.accent_border } else { pal.border })
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    v.row("saved-row-${pos}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: row_st }, |mut v| {
+        v.row("saved-${pos}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            v.on_click(nanoprayer.app.Msg.SelectCity { index: idx })
+            v.col("saved-text-${pos}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                v.row("saved-title-${pos}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    v.text("name", c.name, v.style(ui.Style {
+                        font: ui.Font.sized(12.5, if current { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                        color: .Some(if current { pal.accent } else { pal.text })
+                    }))
+                    v.text("country", c.country, v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                        color: .Some(pal.muted)
+                    }))
+                    if current {
+                        let tag_st = v.style(ui.Style {
+                            bg: .Some(pal.accent)
+                            radius: 99.0
+                            corners: .Capsule
+                            pad: ui.Insets.xy(6.0, 2.0)
+                        })
+                        v.row("saved-active-${pos}", ui.Box { w: .Hug, h: .Hug, align: .Center, style: tag_st }, |mut v| {
+                            v.text("t", "Active", v.style(ui.Style {
+                                font: ui.Font.sized(8.5, ui.FACE_SEMIBOLD)
+                                color: .Some(pal.on_accent)
+                            }))
+                        })
+                    }
+                })
+                v.text("meta", "${c.timezone} · ${c.latitude}, ${c.longitude}", v.style(ui.Style {
+                    font: ui.Font.sized(10.0, ui.FACE_REGULAR)
+                    color: .Some(pal.faint)
+                }))
+            })
+        })
+        if can_remove {
+            neutral_button(mut v, "saved-remove-${pos}", "Remove", true, pal, nanoprayer.app.Msg.RemoveSavedLocation { index: pos })
+        }
+    })
+}
+
+fn location_tab(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let city = nanoprayer.app.active_city(s)
+    let local_clock = nanoprayer.model.format_clock_at(s.now, city.timezone, s.clock)
+    v.col("location-tab", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        section_head(mut v, "loc-head", tx(s, "location"), "Sets prayer times and local clock", pal)
+        let grp = group_style(mut v, pal, 14.0)
+        v.col("loc-current-group", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: grp }, |mut v| {
+            let cur_st = v.style(ui.Style {
+                bg: .Some(pal.surface)
+                hover_bg: .Some(pal.accent_soft)
+                radius: 10.0
+                corners: .Squircle
+                border_w: 1.0
+                border: .Some(pal.border)
+                pad: ui.Insets.xy(12.0, 10.0)
+            })
+            v.row("current-city", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: cur_st }, |mut v| {
+                v.on_click(nanoprayer.app.Msg.OpenLocation)
+                v.col("city-text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                    v.text("name", "${city.name}, ${city.country}", v.style(ui.Style {
+                        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                    v.text("meta", "${local_clock} · ${city.timezone}", v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                        color: .Some(pal.muted)
+                    }))
+                })
+                v.text("action", if s.location_picker { "Select below" } else { tx(s, "changeCity") }, v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                    color: .Some(pal.accent)
+                }))
+                nanoprayer.app.widgets.chevron_right(mut v, "city-chev", pal.accent)
+            })
+            v.row("detect-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+                let detect_lbl = if s.geo_pending { tx(s, "detectingLocation") } else { tx(s, "detectLocation") }
+                soft_accent_button(mut v, "detect-location", detect_lbl, !s.geo_pending, pal, nanoprayer.app.Msg.DetectLocation)
+                let detect_msg = if s.geo_status != "" {
+                    s.geo_status
+                } else if s.geo_pending {
+                    "Detecting your location..."
+                } else {
+                    "Finds your nearest city from network location."
+                }
+                v.text("detect-status", detect_msg, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(if s.geo_pending { pal.accent } else { pal.muted })
+                }))
+            })
+            if s.location_picker {
+                location_picker(mut v, s, pal)
+            }
+        })
+
+        section_head(mut v, "saved-head", "Saved locations", "Click to switch", pal)
+        let sgrp = group_style(mut v, pal, 12.0)
+        v.col("saved-group", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: sgrp }, |mut v| {
+            let can_remove = s.saved.len() > 1u64
+            for pos in 0..s.saved.len() {
+                let idx = s.saved[pos]
+                if idx < s.cities.len() {
+                    saved_location_row(mut v, pos, idx, s.cities[idx], idx == s.city_index, can_remove, pal)
+                }
+            }
+        })
+
+        if !s.location_picker {
+            section_head(mut v, "quick-head", tx(s, "quickPicks"), "Popular cities", pal)
+            let qgrp = group_style(mut v, pal, 12.0)
+            v.col("quick-group", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: qgrp }, |mut v| {
+                let cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+                v.grid("quick-grid", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, cols, |mut v| {
+                    quick_city(mut v, "q-cairo", 6u64, s, pal)
+                    quick_city(mut v, "q-makkah", 0u64, s, pal)
+                    quick_city(mut v, "q-london", 16u64, s, pal)
+                    quick_city(mut v, "q-ny", 21u64, s, pal)
+                    quick_city(mut v, "q-dubai", 4u64, s, pal)
+                    quick_city(mut v, "q-istanbul", 8u64, s, pal)
+                    quick_city(mut v, "q-kl", 15u64, s, pal)
+                    quick_city(mut v, "q-sydney", 27u64, s, pal)
+                })
+            })
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tab 1: Calculation
+// ---------------------------------------------------------------------------
+
+fn prayer_adjustment_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    lang: str,
+    p: nanoprayer.prayer.Prayer,
+    value: i64,
+    pal: nanoprayer.app.widgets.Palette,
+    move minus_msg: nanoprayer.app.Msg,
+    move plus_msg: nanoprayer.app.Msg,
+) {
+    let active = value != 0i64
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, gap: 10.0, style: st }, |mut v| {
+        nanoprayer.app.widgets.prayer_icon(mut v, "icon", p, if active { pal.accent } else { pal.muted })
+        v.text("name", prayer_name(lang, p), v.style(ui.Style {
+            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            color: .Some(pal.text)
+        }))
+        v.space()
+        stepper(
+            mut v, "stepper", signed_minutes(value),
+            if active { pal.accent } else { pal.text },
+            pal, true, true, move minus_msg, move plus_msg,
+        )
+    })
+}
+
+fn calculation_tab(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let adj = s.settings.adjustments
+    v.col("calculation-tab", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        section_head(mut v, "calc-head", tx(s, "calculation"), "Click a row to cycle", pal)
+        let grp = group_style(mut v, pal, 10.0)
+        v.col("calc-group", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: grp }, |mut v| {
+            setting_click_row(mut v, "method-row", tx(s, "calculationMethod"), nanoprayer.prayer.CalculationMethod.name(s.settings.method), pal, nanoprayer.app.Msg.CycleMethod)
+            nanoprayer.app.widgets.divider(mut v, "d1", pal)
+            setting_click_row(mut v, "madhab-row", tx(s, "asrMadhab"), madhab_label(s.settings.madhab), pal, nanoprayer.app.Msg.ToggleMadhab)
+            nanoprayer.app.widgets.divider(mut v, "d2", pal)
+            setting_click_row(mut v, "highlat-row", tx(s, "highLatitudeRule"), high_latitude_label(s.settings.high_latitude_rule), pal, nanoprayer.app.Msg.CycleHighLatitude)
+            nanoprayer.app.widgets.divider(mut v, "d3", pal)
+            let offset = s.settings.hijri_offset
+            value_row(
+                mut v, "hijri-row", tx(s, "hijriOffset"), signed_days(offset),
+                if offset != 0i64 { pal.accent } else { pal.text },
+                pal, offset > -3i64, offset < 3i64,
+                nanoprayer.app.Msg.HijriMinus, nanoprayer.app.Msg.HijriPlus,
+            )
+        })
+
+        section_head(mut v, "adj-head", tx(s, "adjustments"), "Minutes applied after calculation", pal)
+        let agrp = group_style(mut v, pal, 10.0)
+        v.col("adj-group", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: agrp }, |mut v| {
+            prayer_adjustment_row(mut v, "fajr", s.language, .Fajr, nanoprayer.prayer.Adjustments.get(adj, .Fajr), pal, nanoprayer.app.Msg.AdjustFajr { delta: -1i64 }, nanoprayer.app.Msg.AdjustFajr { delta: 1i64 })
+            nanoprayer.app.widgets.divider(mut v, "ad1", pal)
+            prayer_adjustment_row(mut v, "sunrise", s.language, .Sunrise, nanoprayer.prayer.Adjustments.get(adj, .Sunrise), pal, nanoprayer.app.Msg.AdjustSunrise { delta: -1i64 }, nanoprayer.app.Msg.AdjustSunrise { delta: 1i64 })
+            nanoprayer.app.widgets.divider(mut v, "ad2", pal)
+            prayer_adjustment_row(mut v, "dhuhr", s.language, .Dhuhr, nanoprayer.prayer.Adjustments.get(adj, .Dhuhr), pal, nanoprayer.app.Msg.AdjustDhuhr { delta: -1i64 }, nanoprayer.app.Msg.AdjustDhuhr { delta: 1i64 })
+            nanoprayer.app.widgets.divider(mut v, "ad3", pal)
+            prayer_adjustment_row(mut v, "asr", s.language, .Asr, nanoprayer.prayer.Adjustments.get(adj, .Asr), pal, nanoprayer.app.Msg.AdjustAsr { delta: -1i64 }, nanoprayer.app.Msg.AdjustAsr { delta: 1i64 })
+            nanoprayer.app.widgets.divider(mut v, "ad4", pal)
+            prayer_adjustment_row(mut v, "maghrib", s.language, .Maghrib, nanoprayer.prayer.Adjustments.get(adj, .Maghrib), pal, nanoprayer.app.Msg.AdjustMaghrib { delta: -1i64 }, nanoprayer.app.Msg.AdjustMaghrib { delta: 1i64 })
+            nanoprayer.app.widgets.divider(mut v, "ad5", pal)
+            prayer_adjustment_row(mut v, "isha", s.language, .Isha, nanoprayer.prayer.Adjustments.get(adj, .Isha), pal, nanoprayer.app.Msg.AdjustIsha { delta: -1i64 }, nanoprayer.app.Msg.AdjustIsha { delta: 1i64 })
+            nanoprayer.app.widgets.divider(mut v, "ad6", pal)
+            let q_offset = s.settings.qiyam_offset
+            let q_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+            v.row("qiyam", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, gap: 10.0, style: q_st }, |mut v| {
+                nanoprayer.app.widgets.crescent_icon(mut v, "qiyam-moon", 16.0, if q_offset != 0i64 { pal.accent } else { pal.muted })
+                v.text("name", tx(s, "qiyam"), v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                    color: .Some(pal.text)
+                }))
+                v.space()
+                stepper(
+                    mut v, "stepper", signed_minutes(q_offset),
+                    if q_offset != 0i64 { pal.accent } else { pal.text },
+                    pal, true, true,
+                    nanoprayer.app.Msg.AdjustQiyam { delta: -1i64 },
+                    nanoprayer.app.Msg.AdjustQiyam { delta: 1i64 },
+                )
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tab 2: Reminders
+// ---------------------------------------------------------------------------
+
+fn sound_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    title: str,
+    sound_name: str,
+    custom_active: bool,
+    is_active_preview: bool,
+    paused: bool,
+    preview_label: str,
+    pal: nanoprayer.app.widgets.Palette,
+    move preview_msg: nanoprayer.app.Msg,
+    move browse_msg: nanoprayer.app.Msg,
+    move reset_msg: nanoprayer.app.Msg,
+) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        v.row("sound-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            v.text("title", title, v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                color: .Some(pal.text)
+            }))
+            v.space()
+            v.text("file", sound_name, v.style(ui.Style {
+                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                color: .Some(if custom_active { pal.accent } else { pal.muted })
+            }))
+        })
+        v.row("sound-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+            soft_accent_button(mut v, "preview", preview_label, true, pal, move preview_msg)
+            if is_active_preview {
+                neutral_button(mut v, "pause", if paused { "Resume" } else { "Pause" }, true, pal, nanoprayer.app.Msg.TogglePauseAudio)
+                neutral_button(mut v, "stop", "Stop", true, pal, nanoprayer.app.Msg.StopAudio)
+            }
+            neutral_button(mut v, "browse", "Browse...", true, pal, move browse_msg)
+            if custom_active {
+                neutral_button(mut v, "reset", "Reset", true, pal, move reset_msg)
+            }
+        })
+    })
+}
+
+fn reminders_tab(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let slot = s.selected_reminder
+    let r = s.reminders[slot.to_u64()]
+    let name = reminder_slot_name(s, slot)
+    let adhan_path = nanoprayer.app.custom_adhan_path(s, slot)
+    let adhan_custom = adhan_path != ""
+    let adhan_name = if adhan_custom { file_name(adhan_path) } else { default_adhan_label(slot) }
+    let adhan_title = if slot == 6u8 { "On-time sound" } else { "On-time adhan" }
+    let rem_path = nanoprayer.app.custom_reminder_path(s, slot)
+    let rem_custom = rem_path != ""
+    let rem_name = if rem_custom { file_name(rem_path) } else { "Default Classic Alarm" }
+    let adhan_active = s.sound_playing && s.audio_preview && s.preview_target == "adhan" && s.preview_slot == slot.to_u64()
+    let rem_active = s.sound_playing && s.audio_preview && s.preview_target == "reminder" && s.preview_slot == slot.to_u64()
+    let prev_lbl = tx(s, "preview")
+
+    v.col("reminders-tab", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }, |mut v| {
+        section_head(mut v, "rem-head", tx(s, "reminders"), "Choose a prayer to configure", pal)
+
+        // 7-slot prayer selector
+        let cols: [ui.GridTrack; 7] = [
+            .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 },
+            .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 },
+        ]
+        v.grid("slot-grid", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, cols, |mut v| {
+            for i in 0u64..7u64 {
+                let sl = i.to_u8()
+                let active = s.selected_reminder == sl
+                let sname = reminder_slot_name(s, sl)
+                let chip_st = v.style(ui.Style {
+                    bg: if active { .Some(pal.accent_soft) } else { .Some(pal.raised) }
+                    hover_bg: if active { .None } else { .Some(pal.accent_soft) }
+                    radius: 9.0
+                    corners: .Squircle
+                    border_w: 1.0
+                    border: .Some(if active { pal.accent_border } else { pal.border })
+                })
+                v.row("slot-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: chip_st }, |mut v| {
+                    v.on_click(nanoprayer.app.Msg.SelectReminderSlot { slot: sl })
+                    v.text("t", sname, v.style(ui.Style {
+                        font: ui.Font.sized(11.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                        color: .Some(if active { pal.accent } else { pal.text })
+                    }))
+                })
+            }
+        })
+
+        // Prayer header + master toggles (Enabled & Notify outside On-time box)
+        let head_grp = group_style(mut v, pal, 12.0)
+        v.row("rem-prayer-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: head_grp }, |mut v| {
+            v.col("title-col", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                v.text("name", name, v.style(ui.Style {
+                    font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+                    color: .Some(pal.text)
+                }))
+                v.text("sub", if r.enabled { "Active · configure phases below" } else { "Disabled · no alerts will fire" }, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(pal.muted)
+                }))
+            })
+            if r.enabled {
+                toggle_chip(mut v, "slot-notify", "Notify", r.show_notification, pal, nanoprayer.app.Msg.ToggleReminderNotify)
+            }
+            toggle_chip(mut v, "slot-enabled", tx(s, "enabled"), r.enabled, pal, nanoprayer.app.Msg.ToggleReminderEnabled)
+        })
+
+        // Unified Before / On-time / After card with 1px hairlines
+        let phases_st = v.style(ui.Style {
+            bg: .Some(pal.raised)
+            radius: 12.0
+            corners: .Squircle
+            border_w: 1.0
+            border: .Some(pal.border)
+            pad: ui.Insets.all(14.0)
+            opacity: if r.enabled { 1.0 } else { 0.45 }
+        })
+        v.col("phases-card", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: phases_st }, |mut v| {
+            // Before phase
+            v.col("phase-before", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                v.row("before-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    v.text("title", tx(s, "beforePrayer"), v.style(ui.Style {
+                        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                    v.space()
+                    toggle_chip(mut v, "before-on", if r.before_enabled { "On" } else { "Off" }, r.before_enabled, pal, nanoprayer.app.Msg.ToggleReminderBefore)
+                })
+                if r.enabled && r.before_enabled {
+                    v.row("before-controls", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                        v.text("mlbl", "Minutes before (1-60)", v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                            color: .Some(pal.muted)
+                        }))
+                        v.space()
+                        stepper(
+                            mut v, "before-stepper", "${r.minutes_before} min", pal.accent, pal,
+                            r.minutes_before > 1i64, r.minutes_before < 60i64,
+                            nanoprayer.app.Msg.MinutesBeforeMinus, nanoprayer.app.Msg.MinutesBeforePlus,
+                        )
+                        toggle_chip(mut v, "before-sound", tx(s, "playSound"), r.play_sound_before, pal, nanoprayer.app.Msg.TogglePlayBefore)
+                    })
+                }
+            })
+
+            nanoprayer.app.widgets.divider(mut v, "pdiv1", pal)
+
+            // On-time phase
+            v.row("phase-ontime", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                v.col("ot-text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                    v.text("title", tx(s, "onTime"), v.style(ui.Style {
+                        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                    v.text("sub", "At prayer time", v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                        color: .Some(pal.faint)
+                    }))
+                })
+                let adhan_label = if slot == 6u8 { tx(s, "playSound") } else { "Adhan sound" }
+                toggle_chip(mut v, "ontime-adhan", adhan_label, r.play_adhan, pal, nanoprayer.app.Msg.TogglePlayAdhan)
+            })
+
+            nanoprayer.app.widgets.divider(mut v, "pdiv2", pal)
+
+            // After phase
+            v.col("phase-after", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                v.row("after-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    v.text("title", tx(s, "afterPrayer"), v.style(ui.Style {
+                        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                    v.space()
+                    toggle_chip(mut v, "after-on", if r.after_enabled { "On" } else { "Off" }, r.after_enabled, pal, nanoprayer.app.Msg.ToggleReminderAfter)
+                })
+                if r.enabled && r.after_enabled {
+                    v.row("after-controls", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                        v.text("mlbl", "Minutes after (1-60)", v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                            color: .Some(pal.muted)
+                        }))
+                        v.space()
+                        stepper(
+                            mut v, "after-stepper", "${r.minutes_after} min", pal.accent, pal,
+                            r.minutes_after > 1i64, r.minutes_after < 60i64,
+                            nanoprayer.app.Msg.MinutesAfterMinus, nanoprayer.app.Msg.MinutesAfterPlus,
+                        )
+                        toggle_chip(mut v, "after-sound", tx(s, "playSound"), r.play_sound_after, pal, nanoprayer.app.Msg.TogglePlayAfter)
+                    })
+                }
+            })
+        })
+
+        // Sound files & volume
+        if r.enabled {
+            let sgrp = group_style(mut v, pal, 14.0)
+            v.col("sounds-card", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: sgrp }, |mut v| {
+                sound_row(
+                    mut v, "ontime-sound", adhan_title, adhan_name, adhan_custom,
+                    adhan_active, s.audio_paused, prev_lbl, pal,
+                    nanoprayer.app.Msg.PreviewAdhanSound,
+                    nanoprayer.app.Msg.PickAdhanSound,
+                    nanoprayer.app.Msg.ClearAdhanSound,
+                )
+                nanoprayer.app.widgets.divider(mut v, "sdiv1", pal)
+                sound_row(
+                    mut v, "alert-sound", "Before / after alert sound", rem_name, rem_custom,
+                    rem_active, s.audio_paused, prev_lbl, pal,
+                    nanoprayer.app.Msg.PreviewReminderSound,
+                    nanoprayer.app.Msg.PickReminderSound,
+                    nanoprayer.app.Msg.ClearReminderSound,
+                )
+                nanoprayer.app.widgets.divider(mut v, "sdiv2", pal)
+                volume_bar_row(
+                    mut v, "rem-vol", tx(s, "volume"), r.volume, pal,
+                    nanoprayer.app.Msg.ReminderVolumeMinus, nanoprayer.app.Msg.ReminderVolumePlus,
+                )
+                let g_pct = pct_int(s.global_volume)
+                let r_pct = pct_int(r.volume)
+                let eff_pct = pct_int(nanoprayer.reminders.volume(s.global_volume, r.volume))
+                v.row("rem-test-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    soft_accent_button(mut v, "test-reminder", "Test reminder", true, pal, nanoprayer.app.Msg.TestReminder { slot: slot })
+                    if s.sound_playing {
+                        neutral_button(mut v, "stop-audio", "Stop audio", true, pal, nanoprayer.app.Msg.StopAudio)
+                    }
+                    v.space()
+                    v.text("eff", "Effective ${eff_pct}% · global ${g_pct}% x prayer ${r_pct}%", v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                        color: .Some(pal.faint)
+                    }))
+                })
+            })
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tab 3: Appearance
+// ---------------------------------------------------------------------------
+
+fn accent_swatch(mut v: ui.View<nanoprayer.app.Msg>, index: u64, active: bool, pal: nanoprayer.app.widgets.Palette) {
+    let swatch = accent_color(index)
+    let swatch_name = accent_name(index)
+    v.col("accent-${index}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.AccentPick { index })
+        let ring_st = v.style(ui.Style {
+            bg: .Some(pal.surface)
+            radius: 99.0
+            corners: .Circle
+            border_w: if active { 2.0 } else { 1.0 }
+            border: .Some(if active { pal.accent } else { pal.border })
+            pad: ui.Insets.all(3.0)
+        })
+        v.row("ring", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: ring_st }, |mut v| {
+            let dot_st = v.style(ui.Style { bg: .Some(swatch), corners: .Circle })
+            v.row("disc", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, style: dot_st }, |mut v| {
+                if active {
+                    v.canvas("check", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ =>
+                        let check_ink = ui.Color.from_rgb(0x0d1626u32, 1.0)
+                        let check_st = ui.canvas.StrokeStyle { width: 2.0, ink: check_ink, caps: ui.CAP_ROUND }
+                        c.line(ui.canvas.Pt.new(3.2, 8.2), ui.canvas.Pt.new(6.6, 11.6), check_st)
+                        c.line(ui.canvas.Pt.new(6.6, 11.6), ui.canvas.Pt.new(12.8, 4.6), check_st)
+                    }
+                }
+            })
+        })
+        v.text("name", swatch_name, v.style(ui.Style {
+            font: ui.Font.sized(10.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+            color: .Some(if active { pal.accent } else { pal.muted })
+        }))
+    })
+}
+
+fn theme_option(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    mode: nanoprayer.app.AppearanceMode,
+    label: str,
+    active: bool,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.accent_soft } else { pal.surface })
+        hover_bg: if active { .None } else { .Some(pal.accent_soft) }
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(if active { pal.accent_border } else { pal.border })
+        pad: ui.Insets.xy(10.0, 9.0)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: st }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.SetTheme { mode: mode })
+        nanoprayer.app.widgets.theme_mode_icon(mut v, mode, if active { pal.accent } else { pal.muted })
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+            color: .Some(if active { pal.accent } else { pal.text })
+        }))
+    })
+}
+
+fn visual_mode_option(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    title: str,
+    hint: str,
+    active: bool,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { pal.accent_soft } else { pal.surface })
+        hover_bg: if active { .None } else { .Some(pal.accent_soft) }
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(if active { pal.accent_border } else { pal.border })
+        pad: ui.Insets.xy(12.0, 9.0)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0, style: st }, |mut v| {
+        if !active { v.on_click(nanoprayer.app.Msg.ToggleElevation) }
+        v.col("vm-text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            v.text("title", title, v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                color: .Some(if active { pal.accent } else { pal.text })
+            }))
+            v.text("hint", hint, v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                color: .Some(pal.muted)
+            }))
+        })
+    })
+}
+
+fn current_language_native(code: str) -> str {
+    let langs = nanoprayer.app.i18n.languages()
+    for i in 0..langs.len() {
+        let info = langs[i]
+        if info.code == code { return info.native.clone() }
+    }
+    code.clone()
+}
+
+fn language_cell(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    index: u64,
+    info: nanoprayer.app.i18n.LangInfo,
+    active: bool,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: if active { .Some(pal.accent_soft) } else { .Some(pal.raised) }
+        hover_bg: .Some(pal.accent_soft)
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(if active { pal.accent_border } else { pal.border })
+        pad: ui.Insets.xy(12.0, 9.0)
+    })
+    v.col("lang-${index}", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: st }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.SelectLanguage { index })
+        v.row("line1", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+            v.text("native", info.native, v.style(ui.Style {
+                font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                color: .Some(if active { pal.accent } else { pal.text })
+            }))
+            v.space()
+            if info.rtl {
+                let badge_st = v.style(ui.Style {
+                    bg: .Some(pal.surface)
+                    radius: 99.0
+                    corners: .Capsule
+                    pad: ui.Insets.xy(6.0, 2.0)
+                })
+                v.row("rtl", ui.Box { w: .Hug, h: .Hug, align: .Center, style: badge_st }, |mut v| {
+                    v.text("t", "RTL", v.style(ui.Style {
+                        font: ui.Font.sized(8.0, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.muted)
+                    }))
+                })
+            }
+        })
+        v.text("line2", "${info.english} · ${info.code}", v.style(ui.Style {
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR)
+            color: .Some(pal.muted)
+        }))
+    })
+}
+
+fn language_panel(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let langs = nanoprayer.app.i18n.languages()
+    let query = s.language_search.trim().lower()
+    let matches: Vec<u64> = []
+    for i in 0..langs.len() {
+        if lang_matches(langs[i], query) { matches.push(i) }
+    }
+    v.col("language-panel", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+        v.row("lang-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, |mut v| {
+            v.col("lang-title", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                v.text("h2", tx(s, "language"), v.style(ui.Style {
+                    font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+                    color: .Some(pal.text)
+                }))
+                v.text("sub", "Right-to-left languages are marked RTL. Press Esc to close.", v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(pal.muted)
+                }))
+            })
+            neutral_button(mut v, "lang-close", "Close", true, pal, nanoprayer.app.Msg.CloseSky)
+        })
+        let field_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, false))
+        v.field("language-search", tx(s, "searchLanguage"), s.language_search, ui.FieldSpec {
+            h: .Fixed { pt: 36.0 }
+            style: field_st
+        }, |move text: str| -> nanoprayer.app.Msg {
+            nanoprayer.app.Msg.LanguageSearchChanged { text: move text }
+        })
+        if matches.len() == 0u64 {
+            v.text("lang-empty", tx(s, "noLanguages"), v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                color: .Some(pal.muted)
+            }))
+        } else {
+            let cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+            v.scroll("lang-scroll", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, |mut v| {
+                v.grid("lang-grid", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, cols, |mut v| {
+                    for m in 0..matches.len() {
+                        let i = matches[m]
+                        let info = langs[i]
+                        language_cell(mut v, i, info, info.code == s.language, pal)
+                    }
+                })
+            })
+        }
+    })
+}
+
+fn appearance_tab(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let lang_name = current_language_native(s.language)
+    let accent_invalid = nanoprayer.app.normalize_hex(s.accent_hex_draft) is .None
+    let gs_invalid = nanoprayer.app.normalize_hex(s.gradient_start_draft) is .None
+    let ge_invalid = nanoprayer.app.normalize_hex(s.gradient_end_draft) is .None
+
+    v.col("appearance-tab", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        // Theme, Language, Display
+        section_head(mut v, "app-head", tx(s, "appearance"), "Theme, language, and display", pal)
+        let grp = group_style(mut v, pal, 12.0)
+        v.col("app-group", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: grp }, |mut v| {
+            let cols: [ui.GridTrack; 3] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+            v.grid("theme-grid", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, cols, |mut v| {
+                theme_option(mut v, "theme-system", .System, tx(s, "system"), s.theme == .System, pal)
+                theme_option(mut v, "theme-light", .Light, tx(s, "light"), s.theme == .Light, pal)
+                theme_option(mut v, "theme-dark", .Dark, tx(s, "dark"), s.theme == .Dark, pal)
+            })
+            nanoprayer.app.widgets.divider(mut v, "ad1", pal)
+            setting_click_row(mut v, "language-row", tx(s, "language"), lang_name, pal, nanoprayer.app.Msg.ToggleLanguagePicker)
+            nanoprayer.app.widgets.divider(mut v, "ad2", pal)
+            setting_click_row(mut v, "clock-row", tx(s, "clockFormat"), clock_label(s.clock), pal, nanoprayer.app.Msg.ToggleClock)
+            nanoprayer.app.widgets.divider(mut v, "ad3", pal)
+            toggle_row(mut v, "hijri-row", tx(s, "showHijri"), s.settings.show_hijri, pal, nanoprayer.app.Msg.ToggleHijri)
+            nanoprayer.app.widgets.divider(mut v, "ad4", pal)
+            toggle_row(mut v, "arabic-row", tx(s, "showArabic"), s.settings.show_arabic, pal, nanoprayer.app.Msg.ToggleArabic)
+            nanoprayer.app.widgets.divider(mut v, "ad5", pal)
+            let font_pct = pct_int(s.font_scale)
+            value_row(
+                mut v, "font-scale-row", "Font scale", "${font_pct}%",
+                if font_pct != 100i64 { pal.accent } else { pal.text },
+                pal, font_pct > 85i64, font_pct < 130i64,
+                nanoprayer.app.Msg.FontScaleDown, nanoprayer.app.Msg.FontScaleUp,
+            )
+        })
+
+        // Colors & Panel Gradient
+        section_head(mut v, "col-head", tx(s, "colors"), "Accent presets and custom hex", pal)
+        let cgrp = group_style(mut v, pal, 14.0)
+        v.col("colors-group", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: cgrp }, |mut v| {
+            let cols: [ui.GridTrack; 6] = [
+                .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 },
+                .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 },
+            ]
+            v.grid("accent-grid", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, cols, |mut v| {
+                for i in 0u64..6u64 {
+                    let active = s.accent_index == i && s.accent_hex.trim().lower() == preset_hex_text(i)
+                    accent_swatch(mut v, i, active, pal)
+                }
+            })
+            let swatch_rgb = nanoprayer.app.widgets.parse_hex_color(s.accent_hex, 0x7891dfu32)
+            v.col("accent-custom", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                v.text("cap", tx(s, "customAccent"), v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(pal.muted)
+                }))
+                v.row("accent-custom-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    let sw_st = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(swatch_rgb, 1.0))
+                        radius: 8.0
+                        corners: .Rounded
+                        border_w: 1.0
+                        border: .Some(pal.border)
+                    })
+                    v.col("accent-custom-swatch", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, style: sw_st }, |mut v| { v.decorative() })
+                    let f_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, accent_invalid))
+                    v.field("accent-hex", "#7891df", s.accent_hex_draft, ui.FieldSpec {
+                        h: .Fixed { pt: 34.0 }
+                        style: f_st
+                    }, |move text: str| -> nanoprayer.app.Msg {
+                        nanoprayer.app.Msg.AccentHexChanged { text: move text }
+                    })
+                })
+            })
+            nanoprayer.app.widgets.divider(mut v, "cdiv", pal)
+            toggle_row(mut v, "gradient-row", tx(s, "panelGradient"), s.gradient, pal, nanoprayer.app.Msg.ToggleGradient)
+            if s.gradient {
+                let start_rgb = nanoprayer.app.widgets.parse_hex_color(s.gradient_start, 0x7891dfu32)
+                let end_rgb = nanoprayer.app.widgets.parse_hex_color(s.gradient_end, 0xa674c9u32)
+                let gcols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+                v.grid("gradient-grid", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, gcols, |mut v| {
+                    v.col("gradient-start-col", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                        v.text("cap", tx(s, "gradientStart"), v.style(ui.Style {
+                            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                            color: .Some(pal.muted)
+                        }))
+                        v.row("gradient-start-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                            let sw_st = v.style(ui.Style {
+                                bg: .Some(ui.Color.from_rgb(start_rgb, 1.0))
+                                radius: 8.0
+                                corners: .Rounded
+                                border_w: 1.0
+                                border: .Some(pal.border)
+                            })
+                            v.col("sw", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, style: sw_st }, |mut v| { v.decorative() })
+                            let f_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, gs_invalid))
+                            v.field("gradient-start", "#7891df", s.gradient_start_draft, ui.FieldSpec {
+                                h: .Fixed { pt: 34.0 }
+                                style: f_st
+                            }, |move text: str| -> nanoprayer.app.Msg {
+                                nanoprayer.app.Msg.GradientStartChanged { text: move text }
+                            })
+                        })
+                    })
+                    v.col("gradient-end-col", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                        v.text("cap", tx(s, "gradientEnd"), v.style(ui.Style {
+                            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                            color: .Some(pal.muted)
+                        }))
+                        v.row("gradient-end-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                            let sw_st = v.style(ui.Style {
+                                bg: .Some(ui.Color.from_rgb(end_rgb, 1.0))
+                                radius: 8.0
+                                corners: .Rounded
+                                border_w: 1.0
+                                border: .Some(pal.border)
+                            })
+                            v.col("sw", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, style: sw_st }, |mut v| { v.decorative() })
+                            let f_st = v.style(nanoprayer.app.widgets.styled_field_style(pal, ge_invalid))
+                            v.field("gradient-end", "#a674c9", s.gradient_end_draft, ui.FieldSpec {
+                                h: .Fixed { pt: 34.0 }
+                                style: f_st
+                            }, |move text: str| -> nanoprayer.app.Msg {
+                                nanoprayer.app.Msg.GradientEndChanged { text: move text }
+                            })
+                        })
+                    })
+                })
+            }
+            if s.hex_error != "" {
+                v.text("hex-error", s.hex_error, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(pal.danger)
+                }))
+            }
+
+            // Live theme preview (no double font_scale multiplication!)
+            let next_title = "${tx(s, "nextPrayer")} · ${reminder_slot_name(s, 0u8)}"
+            let accent_label = if s.accent_hex.trim().lower() != preset_hex_text(s.accent_index) { s.accent_hex.clone() } else { accent_name(s.accent_index) }
+            let theme_tag = theme_label(s.language, s.theme)
+            let font_pct = pct_int(s.font_scale)
+            let gs = ui.Color.from_rgb(nanoprayer.app.widgets.parse_hex_color(s.gradient_start, 0x7891dfu32), 1.0)
+            let ge = ui.Color.from_rgb(nanoprayer.app.widgets.parse_hex_color(s.gradient_end, 0xa674c9u32), 1.0)
+            let grad_from = ui.Color.mix_srgb(pal.surface, gs, 0.32)
+            let grad_to = ui.Color.mix_srgb(pal.surface, ge, 0.32)
+            let prev_st = v.style(ui.Style {
+                bg: .Some(pal.surface)
+                gradient: if s.gradient { .Some(ui.Gradient { from: grad_from, to: grad_to, vertical: false }) } else { .None }
+                radius: 11.0
+                corners: .Squircle
+                border_w: 1.0
+                border: .Some(pal.border)
+                pad: ui.Insets.xy(12.0, 10.0)
+            })
+            v.row("preview-body", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: prev_st }, |mut v| {
+                v.col("preview-text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                    v.text("title", next_title, v.style(ui.Style {
+                        font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                    v.text("meta", "${theme_tag} · ${accent_label} · ${font_pct}%", v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                        color: .Some(pal.muted)
+                    }))
+                })
+                let pill_st = v.style(ui.Style {
+                    bg: .Some(pal.accent)
+                    radius: 99.0
+                    corners: .Capsule
+                    pad: ui.Insets.xy(10.0, 4.0)
+                })
+                v.row("preview-pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: pill_st }, |mut v| {
+                    v.text("t", tx(s, "preview"), v.style(ui.Style {
+                        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.on_accent)
+                    }))
+                })
+            })
+        })
+
+        // Visual Mode & Hijri Alignment
+        section_head(mut v, "vm-head", "Visual mode", "Flat or elevated panels", pal)
+        let vgrp = group_style(mut v, pal, 10.0)
+        v.col("vm-group", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: vgrp }, |mut v| {
+            let vcols: [ui.GridTrack; 2] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }]
+            v.grid("visual-mode-grid", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, vcols, |mut v| {
+                visual_mode_option(mut v, "vm-performance", "Performance", "Flat panels", !s.elevation, pal)
+                visual_mode_option(mut v, "vm-elevation", "Elevation", "Subtle shadows", s.elevation, pal)
+            })
+        })
+
+        section_head(mut v, "hijri-head", "Hijri alignment", "Moon sighting offset", pal)
+        let hgrp = group_style(mut v, pal, 12.0)
+        v.col("hijri-group", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: hgrp }, |mut v| {
+            let offset = s.settings.hijri_offset
+            value_row(
+                mut v, "app-hijri-offset", tx(s, "hijriOffset"), signed_days(offset),
+                if offset != 0i64 { pal.accent } else { pal.text },
+                pal, offset > -3i64, offset < 3i64,
+                nanoprayer.app.Msg.HijriMinus, nanoprayer.app.Msg.HijriPlus,
+            )
+            nanoprayer.app.widgets.divider(mut v, "hdiv1", pal)
+            v.row("align-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+                soft_accent_button(
+                    mut v, "auto-align-hijri",
+                    if s.hijri_align_pending { "Aligning..." } else { "Auto-align current city" },
+                    !s.hijri_align_pending, pal, nanoprayer.app.Msg.AutoAlignHijri,
+                )
+                if s.hijri_align_status != "" {
+                    v.text("align-status", s.hijri_align_status, v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+                        color: .Some(if s.hijri_align_pending { pal.muted } else { pal.accent })
+                    }))
+                }
+            })
+            toggle_row(mut v, "hijri-auto-row", "Keep auto-aligning daily", s.hijri_auto_align, pal, nanoprayer.app.Msg.ToggleHijriAutoAlign)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tab 4: Audio
+// ---------------------------------------------------------------------------
+
+fn audio_tab(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let qs = hour_label(s.quiet_start)
+    let qe = hour_label(s.quiet_end)
+    let q_ink = if s.quiet_enabled { pal.accent } else { pal.text }
+    let audio_active = s.sound_playing && s.audio_preview && s.preview_target == "audio"
+
+    v.col("audio-tab", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        section_head(mut v, "aud-head", tx(s, "audio"), "Master level and notifications", pal)
+        let grp = group_style(mut v, pal, 12.0)
+        v.col("audio-main-group", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: grp }, |mut v| {
+            volume_bar_row(
+                mut v, "global-vol", "Global volume", s.global_volume, pal,
+                nanoprayer.app.Msg.GlobalVolumeMinus, nanoprayer.app.Msg.GlobalVolumePlus,
+            )
+            nanoprayer.app.widgets.divider(mut v, "aud1", pal)
+            toggle_row(mut v, "mute-row", tx(s, "mute"), s.muted, pal, nanoprayer.app.Msg.ToggleMute)
+            nanoprayer.app.widgets.divider(mut v, "aud2", pal)
+            toggle_row(mut v, "notifications-row", tx(s, "notifications"), s.notifications_enabled, pal, nanoprayer.app.Msg.ToggleNotifications)
+            nanoprayer.app.widgets.divider(mut v, "aud3", pal)
+            toggle_row(mut v, "notif-time-row", "Show time in notifications", s.notification_show_time, pal, nanoprayer.app.Msg.ToggleShowTime)
+            nanoprayer.app.widgets.divider(mut v, "aud4", pal)
+            toggle_row(mut v, "notif-countdown-row", "Show countdown", s.notification_show_countdown, pal, nanoprayer.app.Msg.ToggleShowCountdown)
+            nanoprayer.app.widgets.divider(mut v, "aud5", pal)
+            toggle_row(mut v, "notif-sound-row", "Play sound with notifications", s.notification_play_sound, pal, nanoprayer.app.Msg.ToggleNotifPlaySound)
+        })
+
+        section_head(mut v, "quiet-head", tx(s, "quietHours"), "Local time zone", pal)
+        let qgrp = group_style(mut v, pal, 12.0)
+        v.col("quiet-group", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: qgrp }, |mut v| {
+            toggle_row(mut v, "quiet-row", "Enable quiet hours", s.quiet_enabled, pal, nanoprayer.app.Msg.ToggleQuietHours)
+            nanoprayer.app.widgets.divider(mut v, "qd1", pal)
+            value_row(mut v, "quiet-start-row", "Quiet start", qs, q_ink, pal, true, true, nanoprayer.app.Msg.QuietStartMinus, nanoprayer.app.Msg.QuietStartPlus)
+            nanoprayer.app.widgets.divider(mut v, "qd2", pal)
+            value_row(mut v, "quiet-end-row", "Quiet end", qe, q_ink, pal, true, true, nanoprayer.app.Msg.QuietEndMinus, nanoprayer.app.Msg.QuietEndPlus)
+            if s.quiet_enabled && s.quiet_start == s.quiet_end {
+                let note_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+                v.row("quiet-same-note", ui.Box { w: .Fill, h: .Hug, style: note_st }, |mut v| {
+                    v.text("t", "Start and end match - quiet hours are currently inactive.", v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                        color: .Some(pal.gold)
+                    }))
+                })
+            }
+        })
+
+        section_head(mut v, "test-head", "Sound test", "Preview the classic chime", pal)
+        let tgrp = group_style(mut v, pal, 12.0)
+        v.col("test-group", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: tgrp }, |mut v| {
+            v.row("audio-actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                soft_accent_button(mut v, "test-classic", tx(s, "preview"), true, pal, nanoprayer.app.Msg.TestClassicSound)
+                if audio_active {
+                    neutral_button(mut v, "audio-pause", if s.audio_paused { "Resume" } else { "Pause" }, true, pal, nanoprayer.app.Msg.TogglePauseAudio)
+                    neutral_button(mut v, "audio-stop", "Stop", true, pal, nanoprayer.app.Msg.StopAudio)
+                }
+                v.space()
+                v.text("audio-state", audio_status_text(s), v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(if s.sound_playing { pal.ok } else { pal.muted })
+                }))
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tab 5: Advanced
+// ---------------------------------------------------------------------------
+
+fn advanced_tab(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    v.col("advanced-tab", ui.Box { w: .Fill, h: .Hug, gap: 16.0 }, |mut v| {
+        section_head(mut v, "adv-head", tx(s, "advanced"), "Startup, tray, and updates", pal)
+        let grp = group_style(mut v, pal, 12.0)
+        v.col("adv-group", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: grp }, |mut v| {
+            toggle_row(mut v, "autostart-row", tx(s, "autoStart"), s.auto_start, pal, nanoprayer.app.Msg.ToggleAutoStart)
+            nanoprayer.app.widgets.divider(mut v, "adv1", pal)
+            toggle_row(mut v, "startmin-row", tx(s, "startMinimized"), s.start_minimized, pal, nanoprayer.app.Msg.ToggleStartMinimized)
+            nanoprayer.app.widgets.divider(mut v, "adv2", pal)
+            toggle_row(mut v, "tray-row", tx(s, "minimizeToTray"), s.minimize_to_tray, pal, nanoprayer.app.Msg.ToggleMinimizeTray)
+            nanoprayer.app.widgets.divider(mut v, "adv3", pal)
+            toggle_row(mut v, "autoupdate-row", "Check for updates automatically", s.auto_update_check, pal, nanoprayer.app.Msg.ToggleAutoUpdate)
+        })
+
+        section_head(mut v, "store-head", "Configuration file", "Auto-saved on change", pal)
+        let sgrp = group_style(mut v, pal, 12.0)
+        v.col("store-group", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: sgrp }, |mut v| {
+            v.text("path", "%APPDATA%\\NanoPrayer\\settings.conf", v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.accent)
+            }))
+            v.text("note", "Changes save automatically and can be explicitly validated and flushed with Save above.", v.style(ui.Style {
+                font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                color: .Some(pal.muted)
+            }))
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Unified Settings Header + Vertical Tab Rail Shell
+// ---------------------------------------------------------------------------
+
+fn header(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let flashed = s.save_flash_ticks > 0u64
+    let feedback_text = if flashed {
+        tx(s, "saved")
+    } else if s.save_feedback != "" {
+        s.save_feedback.clone()
+    } else {
+        "Auto-saved".clone()
+    }
+    let save_enabled = !s.geo_pending && !s.hijri_align_pending
+
+    v.col("settings-header-wrap", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+        v.row("settings-header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, |mut v| {
+            v.text("h1", tx(s, "settings"), v.style(ui.Style {
+                font: ui.Font.sized(26.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            v.space()
+            let pill_st = v.style(ui.Style {
+                bg: .Some(if flashed { ui.Color.mix_srgb(pal.surface, pal.ok, 0.16) } else { pal.raised })
+                radius: 99.0
+                corners: .Capsule
+                border_w: 1.0
+                border: .Some(if flashed { ui.Color.mix_srgb(pal.border, pal.ok, 0.45) } else { pal.border })
+                pad: ui.Insets.xy(11.0, 5.0)
+            })
+            v.row("save-pill", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0, style: pill_st }, |mut v| {
+                if flashed {
+                    nanoprayer.app.widgets.pulse_dot(mut v, "save-dot", pal)
+                }
+                v.text("t", feedback_text, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, if flashed { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                    color: .Some(if flashed { pal.ok } else { pal.muted })
+                }))
+            })
+            primary_button(mut v, "save-settings-btn", tx(s, "save"), save_enabled, pal, nanoprayer.app.Msg.SaveSettings)
+        })
+
+        if s.save_error != "" {
+            let err_st = v.style(ui.Style {
+                bg: .Some(ui.Color.mix_srgb(pal.surface, pal.danger, 0.14))
+                radius: 10.0
+                corners: .Squircle
+                border_w: 1.0
+                border: .Some(ui.Color.mix_srgb(pal.border, pal.danger, 0.48))
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            v.row("save-error-banner", ui.Box { w: .Fill, h: .Hug, align: .Center, style: err_st }, |mut v| {
+                v.text("t", s.save_error, v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                    color: .Some(pal.danger)
+                }))
+            })
+        } else if s.status != "" {
+            let st_box = v.style(ui.Style {
+                bg: .Some(pal.raised)
+                radius: 10.0
+                corners: .Squircle
+                border_w: 1.0
+                border: .Some(pal.border)
+                pad: ui.Insets.xy(12.0, 7.0)
+            })
+            v.row("app-status-banner", ui.Box { w: .Fill, h: .Hug, align: .Center, style: st_box }, |mut v| {
+                v.text("t", s.status, v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                    color: .Some(pal.muted)
+                }))
+            })
+        }
+    })
+}
+
+fn tab_rail(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let keys: [str; 6] = ["location", "calculation", "reminders", "appearance", "audio", "advanced"]
+    let rail_st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        pad: ui.Insets.all(10.0)
+    })
+    v.col("settings-rail", ui.Box { w: .Fixed { pt: 172.0 }, h: .Fill, gap: 4.0, style: rail_st }, |mut v| {
+        for i in 0u64..6u64 {
+            let active = s.settings_tab == i
+            let label = nanoprayer.app.i18n.tr(s.language, keys[i])
+            let st = v.style(ui.Style {
+                bg: if active { .Some(pal.accent_soft) } else { .None }
+                hover_bg: if active { .None } else { .Some(pal.surface) }
+                border_w: if active { 1.0 } else { 0.0 }
+                border: .Some(if active { pal.accent_border } else { pal.border })
+                radius: 10.0
+                corners: .Squircle
+                pad: ui.Insets.xy(12.0, 0.0)
+            })
+            v.row("settings-tab-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, style: st }, |mut v| {
+                v.on_click(nanoprayer.app.Msg.Tab { index: i })
+                v.text("label", label, v.style(ui.Style {
+                    font: ui.Font.sized(12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                    color: .Some(if active { pal.accent } else { pal.muted })
+                }))
+            })
+        }
+    })
+}
+
+pub fn draw(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let base_shell = nanoprayer.app.widgets.surface_style(pal, 16.0)
+    let shell_st = v.style(ui.Style { clip_children: true, ..base_shell })
+    let div_st = v.style(ui.Style { bg: .Some(pal.divider) })
+    let content_st = v.style(ui.Style { pad: ui.Insets.all(18.0) })
+
+    v.col("settings-page", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        header(mut v, s, pal)
+        v.row("settings-shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: shell_st }, |mut v| {
+            tab_rail(mut v, s, pal)
+            v.col("rail-divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: div_st }, |mut v| { v.decorative() })
+            v.col("settings-content", ui.Box { w: .Fill, h: .Fill, style: content_st }, |mut v| {
+                if s.settings_tab == 3u64 && s.language_picker {
+                    language_panel(mut v, s, pal)
+                } else {
+                    v.scroll("settings-scroll-${s.settings_tab}", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+                        if s.settings_tab == 0u64 {
+                            location_tab(mut v, s, pal)
+                        } else if s.settings_tab == 1u64 {
+                            calculation_tab(mut v, s, pal)
+                        } else if s.settings_tab == 2u64 {
+                            reminders_tab(mut v, s, pal)
+                        } else if s.settings_tab == 3u64 {
+                            appearance_tab(mut v, s, pal)
+                        } else if s.settings_tab == 4u64 {
+                            audio_tab(mut v, s, pal)
+                        } else {
+                            advanced_tab(mut v, s, pal)
+                        }
+                    })
+                }
+            })
+        })
+    })
+}

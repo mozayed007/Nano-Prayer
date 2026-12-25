@@ -1,0 +1,154 @@
+/// App-level prayer settings and derived display values shared by the UI.
+namespace nanoprayer.model
+
+@derive(Eq, Copy, Show)
+pub enum ThemeMode { System, Light, Dark }
+
+@derive(Eq, Copy, Show)
+pub enum ClockFormat { Hour12, Hour24 }
+
+@derive(Copy, Show)
+pub struct PrayerSettings {
+    pub method: nanoprayer.prayer.CalculationMethod = .MuslimWorldLeague
+    pub madhab: nanoprayer.prayer.AsrMadhab = .Shafi
+    pub high_latitude_rule: nanoprayer.prayer.HighLatitudeRule = .MiddleOfTheNight
+    pub adjustments: nanoprayer.prayer.Adjustments = nanoprayer.prayer.Adjustments {}
+    pub hijri_offset: i64 = 0i64
+    pub qiyam_offset: i64 = 0i64
+    pub show_hijri: bool = true
+    pub show_arabic: bool = true
+}
+
+pub fn options(s: PrayerSettings) -> nanoprayer.prayer.Options {
+    nanoprayer.prayer.Options {
+        method: s.method
+        madhab: s.madhab
+        high_latitude_rule: s.high_latitude_rule
+    }
+}
+
+pub fn default_city() -> nanoprayer.cities.City {
+    nanoprayer.cities.City {
+        name: "Makkah"
+        country: "Saudi Arabia"
+        country_code: "SA"
+        latitude: 21.4225
+        longitude: 39.8262
+        timezone: "Asia/Riyadh"
+    }
+}
+
+pub fn civil_today(city: nanoprayer.cities.City, now: i64) -> nanoprayer.calendar.Date {
+    nanoprayer.zone.local_date(city.timezone, now)
+}
+
+pub fn hijri_on(date: nanoprayer.calendar.Date, offset: i64) -> nanoprayer.calendar.HijriDate {
+    nanoprayer.calendar.gregorian_to_hijri(nanoprayer.calendar.add_days(date, offset))
+}
+
+pub fn hijri_english(h: nanoprayer.calendar.HijriDate) -> str {
+    "${h.day} ${nanoprayer.calendar.hijri_month_name_english(h.month)} ${h.year}"
+}
+
+pub fn hijri_arabic(h: nanoprayer.calendar.HijriDate) -> str {
+    "${nanoprayer.calendar.arabic_digits(h.day.to_i64())} ${nanoprayer.calendar.hijri_month_name_arabic(h.month)} ${nanoprayer.calendar.arabic_digits(h.year.to_i64())}"
+}
+
+pub fn observance(h: nanoprayer.calendar.HijriDate) -> str {
+    match h.month {
+        1u8 => if h.day == 1u8 { "Islamic New Year" } else if h.day == 10u8 { "Ashura" } else { "" }
+        9u8 => if h.day == 1u8 { "Ramadan begins" } else { "" }
+        10u8 => if h.day == 1u8 { "Eid al-Fitr" } else { "" }
+        12u8 => if h.day == 9u8 { "Day of Arafah" } else if h.day == 10u8 { "Eid al-Adha" } else { "" }
+        _ => ""
+    }
+}
+
+pub fn moon_phase_name(now: i64) -> str {
+    let cycle_days = 29.530_588_853
+    let new_moon_epoch = 947_182_440i64
+    let cycles = (now - new_moon_epoch).to_f64() / 86_400.0 / cycle_days
+    let frac = cycles - cycles.floor()
+    let idx = ((frac * 8.0).round().to_i64() % 8i64 + 8i64) % 8i64
+    match idx {
+        0i64 => "New moon", 1i64 => "Waxing crescent", 2i64 => "First quarter",
+        3i64 => "Waxing gibbous", 4i64 => "Full moon", 5i64 => "Waning gibbous",
+        6i64 => "Last quarter", _ => "Waning crescent",
+    }
+}
+
+pub fn moon_phase_glyph(now: i64) -> str {
+    match moon_phase_name(now) {
+        "New moon" => "🌑", "Waxing crescent" => "🌒", "First quarter" => "🌓",
+        "Waxing gibbous" => "🌔", "Full moon" => "🌕", "Waning gibbous" => "🌖",
+        "Last quarter" => "🌗", _ => "🌘",
+    }
+}
+
+/// Lunar illumination fraction 0..1 from the same synodic approximation used
+/// by the Rust Today extras.
+pub fn moon_fraction(now: i64) -> f64 {
+    let cycle_days = 29.530_588_853
+    let new_moon_epoch = 947_182_440i64
+    let cycles = (now - new_moon_epoch).to_f64() / 86_400.0 / cycle_days
+    let frac = cycles - cycles.floor()
+    0.5 * (1.0 - (frac * 2.0 * std.f64.PI).cos())
+}
+
+/// Weekday name based on the local civil date.
+pub fn weekday_name(city: nanoprayer.cities.City, now: i64) -> str {
+    let d = civil_today(city, now)
+    nanoprayer.calendar.weekday_name_english(
+        nanoprayer.calendar.weekday_mon0(d)
+    )
+}
+
+pub fn long_date(d: nanoprayer.calendar.Date) -> str {
+    "${nanoprayer.calendar.weekday_name_english(nanoprayer.calendar.weekday_mon0(d))}, ${nanoprayer.calendar.month_name_english(d.month)} ${d.day}, ${d.year}"
+}
+
+pub fn format_clock_at(ts: i64, tz: str, clock: ClockFormat) -> str {
+    let parts = nanoprayer.zone.local_date_time(tz, ts).time
+    let out: Vec<str> = []
+    if clock == .Hour24 {
+        if parts.hour < 10u8 { out.push("0") }
+        out.push(std.text.show(parts.hour))
+        out.push(":")
+        if parts.minute < 10u8 { out.push("0") }
+        out.push(std.text.show(parts.minute))
+    } else {
+        let h = if parts.hour % 12u8 == 0u8 { 12u8 } else { parts.hour % 12u8 }
+        out.push(std.text.show(h))
+        out.push(":")
+        if parts.minute < 10u8 { out.push("0") }
+        out.push(std.text.show(parts.minute))
+        out.push(if parts.hour < 12u8 { " AM" } else { " PM" })
+    }
+    std.text.join(out, "")
+}
+
+pub fn format_hm_clock(tz: str, unix_secs: i64, clock: ClockFormat) -> str {
+    format_clock_at(unix_secs, tz, clock)
+}
+
+/// Countdown in the style of the existing Today card: "<1m", "42m", "5h 19m".
+pub fn format_countdown(seconds: i64) -> str {
+    if seconds < 60i64 {
+        return "<1m"
+    }
+    let minutes = (seconds + 59i64) / 60i64
+    let hours = minutes / 60i64
+    if hours > 0i64 {
+        "${hours}h ${minutes % 60i64}m"
+    } else {
+        "${minutes}m"
+    }
+}
+
+pub fn format_remaining_minutes(minutes: i64) -> str {
+    if minutes < 60i64 {
+        "${minutes}m"
+    } else {
+        "${minutes / 60i64}h ${minutes % 60i64}m"
+    }
+}

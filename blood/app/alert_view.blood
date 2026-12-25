@@ -1,0 +1,172 @@
+/// Native reminder popup window rendered as a compact floating card.
+namespace nanoprayer.app.alert_view
+
+fn tx(lang: str, key: str, fallback: str) -> str {
+    let value = nanoprayer.app.i18n.tr(lang, key)
+    if value == "" || value == key { fallback.clone() } else { value }
+}
+
+fn close_icon(mut v: ui.View<nanoprayer.app.Msg>, ink: ui.Color) {
+    v.canvas("close-x", ui.Size { w: 12.0, h: 12.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(2.5, 2.5), ui.canvas.Pt.new(9.5, 9.5), st)
+        c.line(ui.canvas.Pt.new(9.5, 2.5), ui.canvas.Pt.new(2.5, 9.5), st)
+    }
+}
+
+fn action_button(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    bg: ui.Color,
+    hover: ui.Color,
+    border: ui.Color,
+    fg: ui.Color,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 10.0
+        corners: .Squircle
+        pad: ui.Insets.xy(13.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
+        v.on_click(move msg)
+        v.text("label", label, v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+            color: .Some(fg)
+            text_trim: ui.TextTrim.Cap
+        }))
+    })
+}
+
+pub fn draw(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let a = s.alert
+    let lang = s.language
+    let slot_label = nanoprayer.app.localized_slot_name(lang, a.slot)
+
+    let neutral_bg = pal.raised
+    let neutral_hover = ui.Color.mix_srgb(pal.raised, pal.text, 0.08)
+    let neutral_border = pal.border
+    let ok_bg = ui.Color.mix_srgb(pal.glass_bg, pal.ok, 0.16)
+    let ok_hover = ui.Color.mix_srgb(pal.glass_bg, pal.ok, 0.25)
+    let ok_border = ui.Color.mix_srgb(pal.glass_bg, pal.ok, 0.45)
+    let danger_bg = ui.Color.mix_srgb(pal.glass_bg, pal.danger, 0.16)
+    let danger_hover = ui.Color.mix_srgb(pal.glass_bg, pal.danger, 0.26)
+    let danger_border = ui.Color.mix_srgb(pal.glass_bg, pal.danger, 0.46)
+    let accent_bg = pal.accent_soft
+    let accent_hover = ui.Color.mix_srgb(pal.accent_soft, pal.accent, 0.16)
+
+    let root_st = v.style(ui.Style {
+        bg: .Some(pal.glass_bg)
+        radius: 18.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.accent_border)
+        clip_children: true
+    })
+    v.col("alert-root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }, |mut v| {
+        let band_st = v.style(ui.Style {
+            gradient: .Some(ui.Gradient { from: pal.accent, to: pal.gold, vertical: false })
+        })
+        v.col("alert-band", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: band_st }, |mut v| { v.decorative() })
+
+        let body_st = v.style(ui.Style { pad: ui.Insets.all(18.0) })
+        v.col("alert-body", ui.Box { w: .Fill, h: .Fill, gap: 11.0, style: body_st }, |mut v| {
+            v.row("alert-head", ui.Box { w: .Fill, h: .Hug, gap: 11.0, align: .Center }, |mut v| {
+                let icon_st = v.style(ui.Style {
+                    bg: .Some(pal.accent_soft)
+                    radius: 12.0
+                    corners: .Squircle
+                    border_w: 1.0
+                    border: .Some(pal.accent_border)
+                    pad: ui.Insets.all(8.0)
+                })
+                v.row("alert-icon-box", ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center, style: icon_st }, |mut v| {
+                    if a.slot < 6u8 {
+                        nanoprayer.app.widgets.prayer_icon(mut v, "alert-prayer-icon", nanoprayer.reminders.slot_prayer(a.slot), pal.accent)
+                    } else if a.slot == 6u8 {
+                        nanoprayer.app.widgets.crescent_icon(mut v, "alert-qiyam-icon", 18.0, pal.accent)
+                    } else {
+                        nanoprayer.app.widgets.nav_icon(mut v, .Agenda, pal.accent)
+                    }
+                })
+                v.col("alert-head-text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                    let kicker = match a.kind {
+                        .Alarm => "${tx(lang, "agenda", "Agenda")} · ${tx(lang, "cal_alarm", "Alarm")}"
+                        .Repeat => "${slot_label} · ${tx(lang, "reminders", "Reminders")}"
+                        .Before => "${slot_label} · ${tx(lang, "reminders", "Reminders")}"
+                        .After => "${slot_label} · ${tx(lang, "reminders", "Reminders")}"
+                        .OnTime => "${slot_label} · ${tx(lang, "prayerTimes", "Prayer times")}"
+                    }
+                    v.text("kicker", kicker, v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(pal.accent)
+                    }))
+                    let vol_pct = (a.volume * 100.0f32).round().to_i64()
+                    let sub = if a.kind == .Repeat && a.repeat_count > 0u8 {
+                        "${tx(lang, "reminders", "Reminder")} · ${a.repeat_count}/6"
+                    } else if a.sound_kind != 0u8 {
+                        "${tx(lang, "audio", "Audio")} · ${vol_pct}%"
+                    } else {
+                        "Silent notification".clone()
+                    }
+                    v.text("sub", sub, v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+                    }))
+                })
+                if a.kind == .Alarm && a.source_id != 0u64 {
+                    let pill_st = v.style(ui.Style {
+                        bg: .Some(pal.accent_soft)
+                        corners: .Capsule
+                        border_w: 1.0
+                        border: .Some(pal.accent_border)
+                        pad: ui.Insets.xy(9.0, 4.0)
+                    })
+                    v.row("alarm-pill", ui.Box { w: .Hug, h: .Hug, style: pill_st }, |mut v| {
+                        v.text("t", tx(lang, "cal_alarm", "Alarm"), v.style(ui.Style {
+                            font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD), color: .Some(pal.accent)
+                        }))
+                    })
+                }
+                let close_st = v.style(ui.Style {
+                    hover_bg: .Some(pal.raised)
+                    radius: 8.0
+                    corners: .Squircle
+                })
+                v.row("act-close", ui.Box {
+                    w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }
+                    align: .Center, justify: .Center, style: close_st
+                }, |mut v| {
+                    v.on_click(nanoprayer.app.Msg.RespondAlert { action: .Dismiss })
+                    close_icon(mut v, pal.muted)
+                })
+            })
+
+            v.text("alert-title", a.title, v.style(ui.Style {
+                font: ui.Font.sized(21.0, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+            }))
+            v.text("alert-body-text", a.body, v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+            }))
+            v.space()
+            nanoprayer.app.widgets.divider(mut v, "alert-divider", pal)
+            v.row("alert-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                let dismiss_label = if a.kind == .OnTime { "Stop & Dismiss".clone() } else { "Dismiss".clone() }
+                let dismiss_bg = if a.kind == .OnTime { danger_bg } else { neutral_bg }
+                let dismiss_hover = if a.kind == .OnTime { danger_hover } else { neutral_hover }
+                let dismiss_border = if a.kind == .OnTime { danger_border } else { neutral_border }
+                action_button(mut v, "act-dismiss", dismiss_label, dismiss_bg, dismiss_hover, dismiss_border, pal.text, nanoprayer.app.Msg.RespondAlert { action: .Dismiss })
+                v.space()
+                if a.slot < 6u8 {
+                    action_button(mut v, "act-prayed", "I Prayed", ok_bg, ok_hover, ok_border, pal.text, nanoprayer.app.Msg.RespondAlert { action: .Prayed })
+                }
+                if a.can_remind && a.repeat_count < 6u8 {
+                    action_button(mut v, "act-remind", "Remind in 5 min", accent_bg, accent_hover, pal.accent_border, pal.accent, nanoprayer.app.Msg.RespondAlert { action: .Remind })
+                }
+            })
+        })
+    })
+}

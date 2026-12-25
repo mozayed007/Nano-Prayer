@@ -1,0 +1,40 @@
+namespace nanoprayer.model
+
+test "moon phase matches Rust reference dates" {
+    assert moon_phase_name(nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2000, month: 1, day: 6 }, 18u8, 14u8, 0u8, 0i64,
+    ) ?? 0i64) == "New moon"
+    assert moon_phase_name(nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2026, month: 6, day: 15 }, 8u8, 0u8, 0u8, 0i64,
+    ) ?? 0i64) == "New moon"
+    assert moon_phase_name(nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2026, month: 6, day: 29 }, 23u8, 0u8, 0u8, 0i64,
+    ) ?? 0i64) == "Full moon"
+}
+
+test "countdown formatting" {
+    assert format_countdown(30i64) == "<1m"
+    assert format_countdown(60i64) == "1m"
+    assert format_countdown(319i64 * 60i64 + 30i64) == "5h 20m"
+    assert format_countdown(45i64 * 60i64) == "45m"
+}
+
+test "hijri offset shifts the civil date" {
+    let d = nanoprayer.calendar.Date { year: 2026, month: 12, day: 23 }
+    let h = hijri_on(d, 2i64)
+    assert h == nanoprayer.calendar.gregorian_to_hijri(
+        nanoprayer.calendar.Date { year: 2026, month: 12, day: 25 },
+    )
+}
+
+test "clock formats 12 and 24 hour" {
+    let ts = nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2026, month: 6, day: 15 }, 15u8, 5u8, 0u8, 0i64,
+    ) ?? 0i64
+    assert format_hm_clock("UTC", ts, .Hour24) == "15:05"
+    assert format_hm_clock("UTC", ts, .Hour12) == "3:05 PM"
+    let midnight = nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2026, month: 6, day: 15 }, 0u8, 7u8, 0u8, 0i64,
+    ) ?? 0i64
+    assert format_hm_clock("UTC", midnight, .Hour12) == "12:07 AM"
+}

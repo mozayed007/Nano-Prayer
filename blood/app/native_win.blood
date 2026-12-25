@@ -1,0 +1,399 @@
+/// Native Windows helpers for NanoPrayer: audio playback, tray icon, beep.
+///
+/// Thin safe wrappers around `app/win/native_win_c.c`, which uses only OS DLLs
+/// (`winmm`, `shell32`, `user32`, `gdi32`, `kernel32`). No third-party code.
+///
+/// Wiring: the C shim is exposed to Blood as the `NativeWin` extern service.
+/// Functions that call it carry `needs { NativeWin }`; the root (`main`) must
+/// provide it:
+///
+/// ```blood
+/// provide { ui.WindowHost, nanoprayer.app.native_win.NativeWin } { ... }
+/// ```
+///
+/// Call these on the UI thread. `play_file` starts MCI playback asynchronously
+/// and returns immediately; `tray_poll` pumps only the hidden tray window's
+/// messages, so it is safe to call from the app's `Tick` handler or loop.
+namespace nanoprayer.app.native_win
+
+/// Bundled audio kinds accepted by `bundled_audio_path` / `play_bundled`.
+pub const AUDIO_ADHAN: u8 = 0u8
+pub const AUDIO_ADHAN_FAJR: u8 = 1u8
+pub const AUDIO_ALARM: u8 = 2u8
+
+/// Values returned by `tray_poll`.
+pub const TRAY_EVENT_NONE: u8 = 0u8
+pub const TRAY_EVENT_SHOW: u8 = 1u8
+pub const TRAY_EVENT_QUIT: u8 = 2u8
+pub const TRAY_EVENT_TOGGLE_MUTE: u8 = 3u8
+
+/// HTTP request slots accepted by `http_start` / `http_state` / etc.
+pub const HTTP_KIND_UPDATE: u8 = 0u8
+pub const HTTP_KIND_HIJRI: u8 = 1u8
+pub const HTTP_KIND_GEO: u8 = 2u8
+
+/// Values returned by `http_state`.
+pub const HTTP_STATE_IDLE: u8 = 0u8
+pub const HTTP_STATE_PENDING: u8 = 1u8
+pub const HTTP_STATE_DONE: u8 = 2u8
+pub const HTTP_STATE_ERROR: u8 = 3u8
+
+/// Raw C shim entry points (see `app/win/native_win_c.c`).
+///
+/// The public functions below wrap these; callers should use the wrappers.
+pub extern service NativeWin {
+    fn play_file(path: [u8], volume_milli: i32) -> i32 = "npw_play_file"
+    fn stop_audio() -> i32 = "npw_stop_audio"
+    fn pause_audio() -> i32 = "npw_pause_audio"
+    fn resume_audio() -> i32 = "npw_resume_audio"
+    fn audio_paused() -> i32 = "npw_audio_paused"
+    fn is_audio_playing() -> i32 = "npw_is_audio_playing"
+    fn beep() -> i32 = "npw_beep"
+    fn tray_init(title: [u8], tooltip: [u8]) -> i32 = "npw_tray_init"
+    fn tray_set_tooltip(tooltip: [u8]) -> i32 = "npw_tray_set_tooltip"
+    fn tray_poll() -> i32 = "npw_tray_poll"
+    fn tray_remove() -> i32 = "npw_tray_remove"
+    fn tray_set_muted(muted: i32) -> i32 = "npw_tray_set_muted"
+    fn tray_active() -> i32 = "npw_tray_active"
+    fn notify(title: [u8], body: [u8]) -> i32 = "npw_notify"
+    fn set_autostart(exe_path: [u8], enable: i32) -> i32 = "npw_set_autostart"
+    fn set_autostart_self(enable: i32) -> i32 = "npw_set_autostart_self"
+    fn has_arg(arg: [u8]) -> i32 = "npw_has_arg"
+    fn http_start(kind: i32, url: [u8]) -> i32 = "npw_http_start"
+    fn http_state(kind: i32) -> i32 = "npw_http_state"
+    fn http_status(kind: i32) -> i32 = "npw_http_status"
+    fn http_len(kind: i32) -> i32 = "npw_http_len"
+    fn http_read(kind: i32, mut buf: [u8]) -> i32 = "npw_http_read"
+    fn http_reset(kind: i32) -> i32 = "npw_http_reset"
+    fn open_url(url: [u8]) -> i32 = "npw_open_url"
+    fn pick_audio_file(mut out: [u8]) -> i32 = "npw_pick_audio_file"
+    fn prefers_light() -> i32 = "npw_prefers_light"
+    fn apply_window_icons() -> i32 = "npw_apply_window_icons"
+    fn image_info(path: [u8]) -> u64 = "npw_image_info"
+    fn image_pixels(path: [u8], mut out: [u8]) -> i32 = "npw_image_pixels"
+    fn asset_resolve(name: [u8], mut out: [u8]) -> i32 = "npw_asset_resolve"
+}
+
+// ---------------------------------------------------------------------------
+// Audio
+// ---------------------------------------------------------------------------
+
+fn to_milli(volume: f32) -> i32 {
+    let v = if volume > 1.0 { 1.0 } else if volume > 0.0 { volume } else { 0.0 }
+    (v * 1000.0).round().to_i32()
+}
+
+fn audio_file_name(kind: u8) -> str {
+    if kind == AUDIO_ADHAN_FAJR {
+        "adhan_fajr.mp3"
+    } else if kind == AUDIO_ALARM {
+        "classic_alarm.mp3"
+    } else {
+        "adhan.mp3"
+    }
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// Resolves a shipped asset through the native Windows C loader.
+///
+/// Priority order:
+///   1. `<exe dir>/assets/<file>` (allows local overrides beside the binary)
+///   2. Embedded PE `RT_RCDATA` resources (standalone release executable):
+///      - Images (`banner.png`, `icon.png`) return `embedded:<file>` and decode
+///        directly from memory through WIC with zero temporary files.
+///      - Audio (`adhan.mp3`, `adhan_fajr.mp3`, `classic_alarm.mp3`) extracts
+///        once atomically on demand to `%LOCALAPPDATA%\NanoPrayer\assets\<file>`
+///        (falling back to `%TEMP%\NanoPrayer\assets\<file>`) for Win32 MCI.
+///   3. `<exe dir>/../assets/<file>`
+///   4. `<cwd>/assets/<file>`
+///
+/// Returns an empty string when no candidate exists.
+pub fn resolve_asset(file: str) -> str needs { NativeWin } {
+    let cap: u64 = 4096u64
+    let data = std.buf.filled<u8>(cap, 0u8)
+    let name = std.bytes.of_str(file)
+    let n = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut data, 0u64, cap)
+        NativeWin.asset_resolve(name.view_of(), mut dst)
+    }
+    if n <= 0i32 { return "" }
+    let g = n.to_u64()
+    let count = if g < cap { g } else { cap }
+    std.text.from_utf8_lossy(std.buf.slice_u8(data, 0u64, count))
+}
+
+/// Resolves a shipped asset (audio, icon, banner, logo), preferring
+/// `resolve_asset` (on-disk beside exe, embedded PE `RT_RCDATA`, then dev
+/// relative paths) with a Blood-side fallback when needed.
+pub fn asset_path(file: str) -> str needs { std.sys.Env, std.sys.Fs, NativeWin } {
+    let resolved = resolve_asset(file)
+    if resolved != "" { return resolved }
+    let fl = std.path.host_flavor()
+    let args = std.os.args()
+    let dir = if args.len() > 0u64 {
+        std.path.parent_in(fl, args[0]) ?? ""
+    } else {
+        ""
+    }
+    let cwd_assets = std.path.join_in(fl, "assets", file)
+    if !dir.is_empty() {
+        let exe_assets = std.path.join_in(fl, std.path.join_in(fl, dir, "assets"), file)
+        if path_exists(exe_assets) { return exe_assets }
+    }
+    if path_exists(cwd_assets) { return cwd_assets }
+    let parent_assets = std.path.join_in(fl, "..\\assets", file)
+    if path_exists(parent_assets) { return parent_assets }
+    if !dir.is_empty() {
+        let exe_parent_assets = std.path.join_in(fl, std.path.join_in(fl, dir, "..\\assets"), file)
+        if path_exists(exe_parent_assets) { return exe_parent_assets }
+        return std.path.join_in(fl, std.path.join_in(fl, dir, "assets"), file)
+    }
+    cwd_assets
+}
+
+pub fn bundled_audio_path(kind: u8) -> str needs { std.sys.Env, std.sys.Fs, NativeWin } {
+    asset_path(audio_file_name(kind))
+}
+
+/// Plays an MP3/WAV file asynchronously through MCI.
+///
+/// Any previous playback is stopped and its alias closed first. `volume` is
+/// clamped to 0.0..=1.0 and mapped to MCI's 0..1000 volume range. Returns true
+/// when MCI accepted the open/play commands (or the WAV PlaySound fallback
+/// started); false when nothing could be played.
+pub fn play_file(path: str, volume: f32) -> bool needs { NativeWin } {
+    let bytes = std.bytes.of_str(path)
+    NativeWin.play_file(bytes.view_of(), to_milli(volume)) != 0i32
+}
+
+/// Stops and closes the current audio playback, if any.
+pub fn stop_audio() needs { NativeWin } {
+    let _ = NativeWin.stop_audio()
+}
+
+/// Pauses the current MCI playback, if any. No-op when idle or when playback
+/// uses the WAV PlaySound fallback.
+pub fn pause_audio() needs { NativeWin } {
+    let _ = NativeWin.pause_audio()
+}
+
+/// Resumes MCI playback previously paused by `pause_audio`. No-op when idle
+/// or when playback is not paused.
+pub fn resume_audio() needs { NativeWin } {
+    let _ = NativeWin.resume_audio()
+}
+
+/// True while MCI playback is open and paused. Resets on play/stop/close.
+pub fn is_audio_paused() -> bool needs { NativeWin } {
+    NativeWin.audio_paused() != 0i32
+}
+
+/// Best-effort playback query (MCI `status np_audio mode == "playing"`).
+///
+/// Returns false when idle, stopped, paused, or playing through the WAV
+/// PlaySound fallback (which has no status query).
+pub fn is_audio_playing() -> bool needs { NativeWin } {
+    NativeWin.is_audio_playing() != 0i32
+}
+
+/// Resolves and plays a bundled asset (`AUDIO_ADHAN`, `AUDIO_ADHAN_FAJR`, or
+/// `AUDIO_ALARM`). Returns false when the asset is missing or playback failed.
+pub fn play_bundled(kind: u8, volume: f32) -> bool needs { std.sys.Env, std.sys.Fs, NativeWin } {
+    let path = bundled_audio_path(kind)
+    if path.is_empty() { return false }
+    play_file(path, volume)
+}
+
+// ---------------------------------------------------------------------------
+// Tray icon
+// ---------------------------------------------------------------------------
+
+/// Creates the hidden tray window and shows the notification-area icon.
+///
+/// `title` names the hidden window; `tooltip` is the hover tooltip (up to 127
+/// characters). Idempotent: calling again while active updates the tooltip and
+/// returns true. Returns false when the window or icon could not be created.
+pub fn tray_init(title: str, tooltip: str) -> bool needs { NativeWin } {
+    let t = std.bytes.of_str(title)
+    let tip = std.bytes.of_str(tooltip)
+    NativeWin.tray_init(t.view_of(), tip.view_of()) != 0i32
+}
+
+/// Updates the tray icon tooltip (up to 127 characters).
+pub fn tray_set_tooltip(tooltip: str) needs { NativeWin } {
+    let tip = std.bytes.of_str(tooltip)
+    let _ = NativeWin.tray_set_tooltip(tip.view_of())
+}
+
+/// Polls tray interactions. Returns `TRAY_EVENT_NONE` (0), `TRAY_EVENT_SHOW`
+/// (1, left double-click or menu "Open NanoPrayer"), `TRAY_EVENT_QUIT` (2,
+/// menu "Quit"), or `TRAY_EVENT_TOGGLE_MUTE` (3, menu "Mute"/"Unmute").
+pub fn tray_poll() -> u8 needs { NativeWin } {
+    let ev = NativeWin.tray_poll()
+    if ev <= 0i32 { TRAY_EVENT_NONE } else if ev > 255i32 { TRAY_EVENT_NONE } else { ev.to_u8() }
+}
+
+/// Updates the mute state shown by the tray context menu label.
+pub fn tray_set_muted(muted: bool) needs { NativeWin } {
+    let flag = if muted { 1i32 } else { 0i32 }
+    let _ = NativeWin.tray_set_muted(flag)
+}
+
+/// Removes the tray icon and destroys the hidden window. Safe to call twice.
+pub fn tray_remove() needs { NativeWin } {
+    let _ = NativeWin.tray_remove()
+}
+
+/// Registers or removes the app for the current user's Windows startup
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, launch flag `--hidden`).
+/// Returns true when the registry write succeeded.
+pub fn set_autostart_enabled(enable: bool) -> bool needs { NativeWin } {
+    let flag = if enable { 1i32 } else { 0i32 }
+    NativeWin.set_autostart_self(flag) != 0i32
+}
+
+/// True when Windows is configured for the light app theme.
+pub fn prefers_light_theme() -> bool needs { NativeWin } {
+    NativeWin.prefers_light() != 0i32
+}
+
+/// Applies the real NanoPrayer icon to visible app windows (main and popup).
+pub fn apply_window_icons() -> bool needs { NativeWin } {
+    NativeWin.apply_window_icons() != 0i32
+}
+
+/// Returns `(width << 32) | height` for a decodable PNG/ICO, or 0 on failure.
+pub fn image_info(path: str) -> u64 needs { NativeWin } {
+    let bytes = std.bytes.of_str(path)
+    NativeWin.image_info(bytes.view_of())
+}
+
+/// Decodes `path` into tightly packed RGBA8888 pixels written into `out`.
+pub fn image_pixels(path: str, mut out: [u8]) -> bool needs { NativeWin } {
+    let bytes = std.bytes.of_str(path)
+    NativeWin.image_pixels(bytes.view_of(), mut out) != 0i32
+}
+
+/// True when the process command line contains `flag` (for example `--hidden`).
+pub fn has_cli_flag(flag: str) -> bool needs { NativeWin } {
+    let bytes = std.bytes.of_str(flag)
+    NativeWin.has_arg(bytes.view_of()) != 0i32
+}
+
+/// True while the tray icon is registered with the shell.
+pub fn tray_active() -> bool needs { NativeWin } {
+    NativeWin.tray_active() != 0i32
+}
+
+/// Shows a non-blocking balloon/info notification on the tray icon.
+///
+/// `title` is truncated to 63 wide characters and `body` to 255 wide
+/// characters. Returns false when no tray icon is active or the shell rejected
+/// the notification.
+pub fn notify(title: str, body: str) -> bool needs { NativeWin } {
+    let t = std.bytes.of_str(title)
+    let b = std.bytes.of_str(body)
+    NativeWin.notify(t.view_of(), b.view_of()) != 0i32
+}
+
+// ---------------------------------------------------------------------------
+// Beep
+// ---------------------------------------------------------------------------
+
+/// Plays the system notification sound (`MessageBeep`), falling back to a
+/// console `Beep` when no sound is played. Non-blocking in the normal case.
+pub fn beep() needs { NativeWin } {
+    let _ = NativeWin.beep()
+}
+
+// ---------------------------------------------------------------------------
+// Async HTTPS GET
+// ---------------------------------------------------------------------------
+
+fn clamp_http_kind(kind: u8) -> i32 {
+    if kind > HTTP_KIND_GEO { HTTP_KIND_GEO.to_i32() } else { kind.to_i32() }
+}
+
+/// Starts an asynchronous HTTPS GET for slot `kind` (`HTTP_KIND_UPDATE`,
+/// `HTTP_KIND_HIJRI`, or `HTTP_KIND_GEO`).
+///
+/// Only `https://` URLs are accepted (optional explicit port, fragment
+/// dropped). Returns false when `kind` is out of range, the URL is invalid or
+/// non-HTTPS (the slot is left in `HTTP_STATE_ERROR`), the slot already has a
+/// pending request, or the worker thread could not start. Never blocks on the
+/// network; poll `http_state`.
+pub fn http_start(kind: u8, url: str) -> bool needs { NativeWin } {
+    if kind > HTTP_KIND_GEO { return false }
+    let bytes = std.bytes.of_str(url)
+    NativeWin.http_start(kind.to_i32(), bytes.view_of()) != 0i32
+}
+
+/// Returns the slot state: `HTTP_STATE_IDLE` (0), `HTTP_STATE_PENDING` (1),
+/// `HTTP_STATE_DONE` (2), or `HTTP_STATE_ERROR` (3). Out-of-range kinds clamp
+/// to `HTTP_KIND_GEO`.
+pub fn http_state(kind: u8) -> u8 needs { NativeWin } {
+    let s = NativeWin.http_state(clamp_http_kind(kind))
+    if s <= 0i32 { HTTP_STATE_IDLE } else if s >= 3i32 { HTTP_STATE_ERROR } else { s.to_u8() }
+}
+
+/// Returns the HTTP status code recorded for the slot's last completed
+/// response, or 0 while idle/pending/error.
+pub fn http_status(kind: u8) -> i32 needs { NativeWin } {
+    NativeWin.http_status(clamp_http_kind(kind))
+}
+
+/// Returns the response body text of the slot (UTF-8, lossy for invalid
+/// bytes). Returns an empty string when no body is available (up to 2 MiB).
+pub fn http_result(kind: u8) -> str needs { NativeWin } {
+    let k = clamp_http_kind(kind)
+    let n = NativeWin.http_len(k)
+    if n <= 0i32 { return "" }
+    let need = n.to_u64()
+    let data = std.buf.filled<u8>(need, 0u8)
+    let got = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut data, 0u64, need)
+        NativeWin.http_read(k, mut dst)
+    }
+    if got <= 0i32 { return "" }
+    let g = got.to_u64()
+    let count = if g < need { g } else { need }
+    std.text.from_utf8_lossy(std.buf.slice_u8(data, 0u64, count))
+}
+
+/// Clears a slot's state, status, and stored body, and discards any in-flight
+/// worker result. Out-of-range kinds clamp to `HTTP_KIND_GEO`.
+pub fn http_reset(kind: u8) needs { NativeWin } {
+    let _ = NativeWin.http_reset(clamp_http_kind(kind))
+}
+
+// ---------------------------------------------------------------------------
+// External URL and file picker
+// ---------------------------------------------------------------------------
+
+/// Opens an `http://` or `https://` URL in the default browser via
+/// `ShellExecuteW`. Returns false for other schemes, keywords, or invalid
+/// input; never blocks on the page load.
+pub fn open_url(url: str) -> bool needs { NativeWin } {
+    let bytes = std.bytes.of_str(url)
+    NativeWin.open_url(bytes.view_of()) != 0i32
+}
+
+/// Shows the native modal Open dialog filtered to `*.mp3` and `*.wav`.
+///
+/// Returns the selected path as UTF-8, or an empty string when the user
+/// cancels. Blocking while the dialog is open; call from the UI thread.
+pub fn pick_audio_file() -> str needs { NativeWin } {
+    let cap: u64 = 4096u64
+    let data = std.buf.filled<u8>(cap, 0u8)
+    let n = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut data, 0u64, cap)
+        NativeWin.pick_audio_file(mut dst)
+    }
+    if n <= 0i32 { return "" }
+    let g = n.to_u64()
+    let count = if g < cap { g } else { cap }
+    std.text.from_utf8_lossy(std.buf.slice_u8(data, 0u64, count))
+}

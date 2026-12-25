@@ -14,8 +14,39 @@ enum Source {
 
 type PreviewResult = oneshot::Sender<Result<(), String>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaybackEnd {
+    Finished,
+    Failed,
+}
+
+pub(crate) type PlaybackStatus = std::sync::Arc<std::sync::OnceLock<PlaybackEnd>>;
+
+enum Purpose {
+    Preview(PreviewResult),
+    Scheduled(Option<PlaybackStatus>),
+}
+
+impl Purpose {
+    fn complete(self, result: Result<(), String>) {
+        match self {
+            Self::Preview(done) => {
+                let _ = done.send(result);
+            }
+            Self::Scheduled(Some(status)) => {
+                let _ = status.set(if result.is_ok() {
+                    PlaybackEnd::Finished
+                } else {
+                    PlaybackEnd::Failed
+                });
+            }
+            Self::Scheduled(None) => {}
+        }
+    }
+}
+
 enum AudioCommand {
-    Play(Source, f32, Option<PreviewResult>),
+    Play(Source, f32, Purpose),
     Pause,
     Resume,
     StopPreview,
@@ -29,15 +60,15 @@ pub struct AudioPlayer {
 struct Playback {
     sink: Sink,
     _stream: OutputStream,
-    preview: Option<PreviewResult>,
+    purpose: Option<Purpose>,
 }
 
 // A scheduled alert can replace a preview, but preview controls must never
 // interrupt an alert that arrived while the settings window was open.
 impl Drop for Playback {
     fn drop(&mut self) {
-        if let Some(done) = self.preview.take() {
-            let _ = done.send(Ok(()));
+        if let Some(purpose) = self.purpose.take() {
+            purpose.complete(Ok(()));
         }
     }
 }
@@ -56,14 +87,14 @@ impl Playback {
         Ok(Self {
             sink,
             _stream: stream,
-            preview: None,
+            purpose: None,
         })
     }
 }
 
 impl AudioCommand {
     fn allowed_during_alert(&self) -> bool {
-        matches!(self, Self::Play(_, _, None) | Self::Stop)
+        matches!(self, Self::Play(_, _, Purpose::Scheduled(_)) | Self::Stop)
     }
 }
 
@@ -95,20 +126,20 @@ impl AudioPlayer {
                 };
 
                 if !command.allowed_during_alert()
-                    && active
-                        .as_ref()
-                        .is_some_and(|p| p.preview.is_none() && !p.sink.empty())
+                    && active.as_ref().is_some_and(|p| {
+                        matches!(p.purpose, Some(Purpose::Scheduled(_))) && !p.sink.empty()
+                    })
                 {
-                    if let AudioCommand::Play(_, _, Some(done)) = command {
+                    if let AudioCommand::Play(_, _, Purpose::Preview(done)) = command {
                         let _ = done.send(Err("Wait for the active alert to finish.".into()));
                     }
                     continue;
                 }
 
                 match command {
-                    AudioCommand::Play(source, volume, preview) => {
+                    AudioCommand::Play(source, volume, purpose) => {
                         // Even an invalid replacement must release the previous preview.
-                        if preview.is_some() {
+                        if matches!(purpose, Purpose::Preview(_)) {
                             active = None;
                         }
                         let result = match source {
@@ -123,14 +154,12 @@ impl AudioPlayer {
                         };
                         match result {
                             Ok(mut playback) => {
-                                playback.preview = preview;
+                                playback.purpose = Some(purpose);
                                 active = Some(playback);
                             }
                             Err(error) => {
                                 tracing::error!("Failed to play audio: {error}");
-                                if let Some(done) = preview {
-                                    let _ = done.send(Err(error));
-                                }
+                                purpose.complete(Err(error));
                             }
                         }
                     }
@@ -157,22 +186,37 @@ impl AudioPlayer {
         custom: Option<&Path>,
         bundled: &'static [u8],
         volume: f32,
+        status: Option<PlaybackStatus>,
     ) -> Result<(), String> {
-        if let Some(path) = custom {
-            if path.is_file() {
-                return self.play_file(path.to_owned(), volume);
+        let source = match custom {
+            Some(path) if path.is_file() => Source::File(path.to_owned()),
+            Some(path) => {
+                tracing::warn!(?path, "Custom audio unavailable, using bundled sound");
+                Source::Bundled(bundled)
             }
-            tracing::warn!(?path, "Custom audio unavailable, using bundled sound");
-        }
-        self.play_embedded(bundled, volume)
+            None => Source::Bundled(bundled),
+        };
+        self.send(AudioCommand::Play(
+            source,
+            volume,
+            Purpose::Scheduled(status),
+        ))
     }
 
     pub fn play_file(&self, path: PathBuf, volume: f32) -> Result<(), String> {
-        self.send(AudioCommand::Play(Source::File(path), volume, None))
+        self.send(AudioCommand::Play(
+            Source::File(path),
+            volume,
+            Purpose::Scheduled(None),
+        ))
     }
 
     pub fn play_embedded(&self, bytes: &'static [u8], volume: f32) -> Result<(), String> {
-        self.send(AudioCommand::Play(Source::Bundled(bytes), volume, None))
+        self.send(AudioCommand::Play(
+            Source::Bundled(bytes),
+            volume,
+            Purpose::Scheduled(None),
+        ))
     }
 
     pub async fn preview(
@@ -187,7 +231,7 @@ impl AudioPlayer {
             None => Source::Bundled(bundled),
         };
         let (done, result) = oneshot::channel();
-        self.send(AudioCommand::Play(source, volume, Some(done)))?;
+        self.send(AudioCommand::Play(source, volume, Purpose::Preview(done)))?;
         if wait_for_end {
             result
                 .await
@@ -247,15 +291,28 @@ mod tests {
     #[test]
     fn alerts_take_priority_over_preview_commands() {
         let (done, _) = oneshot::channel();
-        let preview = AudioCommand::Play(Source::Bundled(REMINDER_SOUND), 0.5, Some(done));
+        let preview =
+            AudioCommand::Play(Source::Bundled(REMINDER_SOUND), 0.5, Purpose::Preview(done));
         assert!(!preview.allowed_during_alert());
         assert!(!AudioCommand::StopPreview.allowed_during_alert());
         assert!(!AudioCommand::Pause.allowed_during_alert());
         assert!(!AudioCommand::Resume.allowed_during_alert());
-        assert!(
-            AudioCommand::Play(Source::Bundled(REMINDER_SOUND), 0.5, None).allowed_during_alert()
-        );
+        assert!(AudioCommand::Play(
+            Source::Bundled(REMINDER_SOUND),
+            0.5,
+            Purpose::Scheduled(None)
+        )
+        .allowed_during_alert());
         assert!(AudioCommand::Stop.allowed_during_alert());
+    }
+
+    #[test]
+    fn invalid_adhan_reports_failure_to_popup() {
+        let status = PlaybackStatus::default();
+        AudioPlayer::new()
+            .play_scheduled_sound(None, b"invalid", 0.0, Some(status.clone()))
+            .unwrap();
+        assert_eq!(status.wait(), &PlaybackEnd::Failed);
     }
 
     #[test]

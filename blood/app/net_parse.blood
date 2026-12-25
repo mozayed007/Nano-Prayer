@@ -1,0 +1,667 @@
+/// Pure-string parsers for the network responses used by update checks,
+/// Hijri auto-alignment, and geolocation. No external dependencies.
+namespace nanoprayer.app.net_parse
+
+@derive(Show)
+pub struct UpdateInfo {
+    pub status: str,
+    pub available: bool,
+    pub latest_version: str,
+    pub release_url: str,
+    pub release_notes: str,
+    pub published_at: str,
+    pub is_prerelease: bool,
+    pub message: str,
+}
+
+@derive(Eq, Copy, Show)
+pub struct HijriObserved { pub year: i32, pub month: u8, pub day: u8 }
+
+@derive(Show)
+pub struct GeoInfo {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub city: str,
+    pub country: str,
+    pub country_code: str,
+    pub timezone: str,
+}
+
+// ---------------------------------------------------------------------------
+// Version helpers
+// ---------------------------------------------------------------------------
+
+/// Trim whitespace and leading `v`/`V` characters from a version tag.
+pub fn strip_version(v: str) -> str {
+    let n = v.len()
+    let lo = 0u64
+    let hi = n
+    while lo < hi && is_ws(v.byte(lo)) { lo = lo + 1u64 }
+    while hi > lo && is_ws(v.byte(hi - 1u64)) { hi = hi - 1u64 }
+    while lo < hi && (v.byte(lo) == 'v' || v.byte(lo) == 'V') { lo = lo + 1u64 }
+    v[lo..hi].clone()
+}
+
+priv fn semver_part(s: str, start: u64, end: u64) -> u64 {
+    if start >= end { return 0u64 }
+    let val = 0u64
+    let i = start
+    while i < end {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return 0u64 }
+        let digit = (b - '0').to_u64()
+        if val > 429496729u64 { return 0u64 }
+        val = val * 10u64 + digit
+        if val > 4294967295u64 { return 0u64 }
+        i = i + 1u64
+    }
+    val
+}
+
+priv fn semver_parts(s: str) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let n = s.len()
+    let start = 0u64
+    let i = 0u64
+    while i <= n {
+        let sep = i == n
+        if !sep {
+            let b = s.byte(i)
+            sep = b == '.' || b == '-' || b == '+'
+        }
+        if sep {
+            out.push(semver_part(s, start, i))
+            start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    out
+}
+
+/// Compare semver-ish strings. Returns -1 / 0 / 1.
+pub fn compare_semver(a: str, b: str) -> i32 {
+    let sa = strip_version(a)
+    let sb = strip_version(b)
+    let pa = semver_parts(sa)
+    let pb = semver_parts(sb)
+    let n = if pa.len() > pb.len() { pa.len() } else { pb.len() }
+    let i = 0u64
+    while i < n {
+        let na = if i < pa.len() { pa[i] } else { 0u64 }
+        let nb = if i < pb.len() { pb[i] } else { 0u64 }
+        if na < nb { return -1i32 }
+        if na > nb { return 1i32 }
+        i = i + 1u64
+    }
+    0i32
+}
+
+// ---------------------------------------------------------------------------
+// Low-level JSON byte scanning
+// ---------------------------------------------------------------------------
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn skip_ws(s: str, at: u64) -> u64 {
+    let n = s.len()
+    let i = at
+    while i < n && is_ws(s.byte(i)) { i = i + 1u64 }
+    i
+}
+
+/// Index just past the closing quote of a JSON string starting at `at`.
+priv fn string_end(s: str, at: u64) -> Option<u64> {
+    let n = s.len()
+    if at >= n || s.byte(at) != '"' { return .None }
+    let i = at + 1u64
+    while i < n {
+        let b = s.byte(i)
+        if b == '\\' {
+            if i + 1u64 >= n { return .None }
+            i = i + 2u64
+        } else if b == '"' {
+            return .Some(i + 1u64)
+        } else {
+            i = i + 1u64
+        }
+    }
+    .None
+}
+
+/// Index just past one JSON value (string, object, array, or primitive).
+priv fn skip_value(s: str, at: u64) -> u64 {
+    let n = s.len()
+    let i = skip_ws(s, at)
+    if i >= n { return n }
+    let b = s.byte(i)
+    if b == '"' {
+        return string_end(s, i) ?? n
+    }
+    if b == '{' || b == '[' {
+        let depth = 0u64
+        let j = i
+        while j < n {
+            let c = s.byte(j)
+            if c == '"' {
+                j = string_end(s, j) ?? n
+            } else if c == '{' || c == '[' {
+                depth = depth + 1u64
+                j = j + 1u64
+            } else if c == '}' || c == ']' {
+                if depth == 0u64 { return j }
+                depth = depth - 1u64
+                j = j + 1u64
+                if depth == 0u64 { return j }
+            } else {
+                j = j + 1u64
+            }
+        }
+        return n
+    }
+    let j = i
+    while j < n {
+        let c = s.byte(j)
+        if c == ',' || c == '}' || c == ']' || is_ws(c) { break }
+        j = j + 1u64
+    }
+    j
+}
+
+priv fn span_equals(s: str, lo0: u64, hi0: u64, lit: str) -> bool {
+    let lo = lo0
+    let hi = hi0
+    while lo < hi && is_ws(s.byte(lo)) { lo = lo + 1u64 }
+    while hi > lo && is_ws(s.byte(hi - 1u64)) { hi = hi - 1u64 }
+    let len = hi - lo
+    if len != lit.len() { return false }
+    let i = 0u64
+    while i < len {
+        if s.byte(lo + i) != lit.byte(i) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn hex_digit(b: u8) -> i32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_i32() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_i32() + 10i32 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_i32() + 10i32 }
+    -1i32
+}
+
+priv fn hex4(s: str, at: u64) -> i32 {
+    let n = s.len()
+    if at + 4u64 > n { return -1i32 }
+    let acc = 0i32
+    let i = 0u64
+    while i < 4u64 {
+        let d = hex_digit(s.byte(at + i))
+        if d < 0i32 { return -1i32 }
+        acc = acc * 16i32 + d
+        i = i + 1u64
+    }
+    acc
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, cp: u32) {
+    if cp <= 0x7Fu32 {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0xFFFFu32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+/// Decode JSON string content bytes `s[lo..hi]` (excluding surrounding quotes).
+priv fn decode_json_string(s: str, lo: u64, hi: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let i = lo
+    while i < hi {
+        let b = s.byte(i)
+        if b != '\\' {
+            out.push_byte(b)
+            i = i + 1u64
+        } else if i + 1u64 >= hi {
+            out.push_byte(b)
+            i = i + 1u64
+        } else {
+            let e = s.byte(i + 1u64)
+            if e == 'n' {
+                out.push_byte('\n')
+                i = i + 2u64
+            } else if e == 't' {
+                out.push_byte('\t')
+                i = i + 2u64
+            } else if e == 'r' {
+                out.push_byte('\r')
+                i = i + 2u64
+            } else if e == 'b' {
+                out.push_byte(0x08u8)
+                i = i + 2u64
+            } else if e == 'f' {
+                out.push_byte(0x0Cu8)
+                i = i + 2u64
+            } else if e == 'u' {
+                if i + 5u64 < hi {
+                    let cp = hex4(s, i + 2u64)
+                    if cp < 0i32 {
+                        out.push_byte('?')
+                        i = i + 6u64
+                    } else if cp >= 0xD800i32 && cp <= 0xDBFFi32 {
+                        if i + 11u64 < hi && s.byte(i + 6u64) == '\\' && s.byte(i + 7u64) == 'u' {
+                            let low = hex4(s, i + 8u64)
+                            if low >= 0xDC00i32 && low <= 0xDFFFi32 {
+                                let combined = 0x10000u32
+                                    + ((cp - 0xD800i32).to_u32() * 1024u32)
+                                    + (low - 0xDC00i32).to_u32()
+                                push_utf8(mut out, combined)
+                                i = i + 12u64
+                            } else {
+                                out.push_byte('?')
+                                i = i + 6u64
+                            }
+                        } else {
+                            out.push_byte('?')
+                            i = i + 6u64
+                        }
+                    } else if cp >= 0xDC00i32 && cp <= 0xDFFFi32 {
+                        out.push_byte('?')
+                        i = i + 6u64
+                    } else {
+                        push_utf8(mut out, cp.to_u32())
+                        i = i + 6u64
+                    }
+                } else {
+                    i = hi
+                }
+            } else {
+                out.push_byte(e)
+                i = i + 2u64
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Find a key at the top level of the JSON object starting at `open`.
+/// Returns the value span `(start, end)`.
+priv fn object_field(s: str, open: u64, key: str) -> Option<(u64, u64)> {
+    let n = s.len()
+    if open >= n || s.byte(open) != '{' { return .None }
+    let i = skip_ws(s, open + 1u64)
+    while i < n {
+        let b = s.byte(i)
+        if b == '}' { return .None }
+        if b != '"' { return .None }
+        let key_end = string_end(s, i) ?? { return .None }
+        let after_key = skip_ws(s, key_end)
+        if after_key >= n || s.byte(after_key) != ':' { return .None }
+        let val_start = skip_ws(s, after_key + 1u64)
+        if val_start >= n { return .None }
+        let val_end = skip_value(s, val_start)
+        if val_end <= val_start { return .None }
+        let k = decode_json_string(s, i + 1u64, key_end - 1u64)
+        if k == key { return .Some((val_start, val_end)) }
+        let next = skip_ws(s, val_end)
+        if next >= n { return .None }
+        let c = s.byte(next)
+        if c == ',' {
+            i = skip_ws(s, next + 1u64)
+        } else if c == '}' {
+            return .None
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn span_is_true(s: str, lo: u64, hi: u64) -> bool {
+    span_equals(s, lo, hi, "true")
+}
+
+priv fn span_is_false(s: str, lo: u64, hi: u64) -> bool {
+    span_equals(s, lo, hi, "false")
+}
+
+priv fn bool_field(s: str, obj: u64, key: str) -> bool {
+    if object_field(s, obj, key) is .Some(sp) {
+        return span_is_true(s, sp.0, sp.1)
+    }
+    false
+}
+
+priv fn string_field(s: str, obj: u64, key: str) -> str {
+    if object_field(s, obj, key) is .Some(sp) {
+        if sp.0 < s.len() && s.byte(sp.0) == '"' {
+            return decode_json_string(s, sp.0 + 1u64, sp.1 - 1u64)
+        }
+    }
+    ""
+}
+
+/// Parse an integer from raw bytes `s[lo..hi]`, trimming whitespace.
+priv fn parse_i64_span(s: str, lo0: u64, hi0: u64) -> Option<i64> {
+    let lo = lo0
+    let hi = hi0
+    while lo < hi && is_ws(s.byte(lo)) { lo = lo + 1u64 }
+    while hi > lo && is_ws(s.byte(hi - 1u64)) { hi = hi - 1u64 }
+    if lo >= hi { return .None }
+    let neg = false
+    if s.byte(lo) == '-' {
+        neg = true
+        lo = lo + 1u64
+    } else if s.byte(lo) == '+' {
+        lo = lo + 1u64
+    }
+    if lo >= hi { return .None }
+    let val = 0i64
+    let digits = 0u64
+    while lo < hi {
+        let b = s.byte(lo)
+        if b < '0' || b > '9' { return .None }
+        digits = digits + 1u64
+        if digits > 18u64 { return .None }
+        val = val * 10i64 + (b - '0').to_i64()
+        lo = lo + 1u64
+    }
+    .Some(if neg { -val } else { val })
+}
+
+/// Parse an integer from a JSON value that is either a number or a quoted string.
+priv fn scalar_int(s: str, lo: u64, hi: u64) -> Option<i64> {
+    let a = lo
+    let b = hi
+    while a < b && is_ws(s.byte(a)) { a = a + 1u64 }
+    while b > a && is_ws(s.byte(b - 1u64)) { b = b - 1u64 }
+    if a >= b { return .None }
+    if s.byte(a) == '"' {
+        if b < a + 2u64 || s.byte(b - 1u64) != '"' { return .None }
+        return parse_i64_span(s, a + 1u64, b - 1u64)
+    }
+    parse_i64_span(s, a, b)
+}
+
+/// Parse a float from a JSON value that is either a number or a quoted string.
+priv fn scalar_f64(s: str, lo: u64, hi: u64) -> Option<f64> {
+    let a = lo
+    let b = hi
+    while a < b && is_ws(s.byte(a)) { a = a + 1u64 }
+    while b > a && is_ws(s.byte(b - 1u64)) { b = b - 1u64 }
+    if a >= b { return .None }
+    if s.byte(a) == '"' {
+        if b < a + 2u64 || s.byte(b - 1u64) != '"' { return .None }
+        a = a + 1u64
+        b = b - 1u64
+        while a < b && is_ws(s.byte(a)) { a = a + 1u64 }
+        while b > a && is_ws(s.byte(b - 1u64)) { b = b - 1u64 }
+        if a >= b { return .None }
+    }
+    let t: str = s[a..b].clone()
+    let v: f64 = std.num.parse_f64(t) ?? { return .None }
+    .Some(v)
+}
+
+priv fn json_int_field(s: str, obj: u64, key: str) -> Option<i64> {
+    if object_field(s, obj, key) is .Some(sp) {
+        return scalar_int(s, sp.0, sp.1)
+    }
+    .None
+}
+
+priv fn json_f64_field(s: str, obj: u64, key: str) -> Option<f64> {
+    if object_field(s, obj, key) is .Some(sp) {
+        return scalar_f64(s, sp.0, sp.1)
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// GitHub update check
+// ---------------------------------------------------------------------------
+
+priv fn fallback_release_url() -> str {
+    "https://github.com/mozayed007/Nano-Prayer/releases"
+}
+
+priv fn update_info(
+    status: str,
+    available: bool,
+    latest: str,
+    url: str,
+    notes: str,
+    published: str,
+    prerelease: bool,
+    message: str,
+) -> UpdateInfo {
+    UpdateInfo {
+        status: status.clone(),
+        available: available,
+        latest_version: latest.clone(),
+        release_url: url.clone(),
+        release_notes: notes.clone(),
+        published_at: published.clone(),
+        is_prerelease: prerelease,
+        message: message.clone(),
+    }
+}
+
+/// Find the opening brace index of the first array element that is an object
+/// with `draft != true` and a non-empty string `tag_name`.
+priv fn first_published_release(s: str) -> Option<u64> {
+    let n = s.len()
+    let open = skip_ws(s, 0u64)
+    if open >= n || s.byte(open) != '[' { return .None }
+    let i = skip_ws(s, open + 1u64)
+    while i < n {
+        let c = s.byte(i)
+        if c == ']' { return .None }
+        if c == ',' {
+            i = skip_ws(s, i + 1u64)
+            continue
+        }
+        let start = i
+        let end = skip_value(s, start)
+        if end <= start { return .None }
+        if c == '{' {
+            let is_draft = bool_field(s, start, "draft")
+            let has_tag = false
+            if object_field(s, start, "tag_name") is .Some(tsp) {
+                if tsp.0 < n && s.byte(tsp.0) == '"' {
+                    let tag = decode_json_string(s, tsp.0 + 1u64, tsp.1 - 1u64)
+                    has_tag = tag.len() > 0u64
+                }
+            }
+            if !is_draft && has_tag {
+                return .Some(start)
+            }
+        }
+        i = skip_ws(s, end)
+        if i < n && s.byte(i) == ',' {
+            i = skip_ws(s, i + 1u64)
+        }
+    }
+    .None
+}
+
+pub fn parse_update_response(current_version: str, http_status: i32, body: str) -> UpdateInfo {
+    let url = fallback_release_url()
+    if http_status == 403i32 {
+        return update_info(
+            "error",
+            false,
+            "",
+            url,
+            "",
+            "",
+            false,
+            "GitHub API rate limited. Try again later.",
+        )
+    }
+    if http_status == 404i32 {
+        return update_info(
+            "empty",
+            false,
+            "",
+            url,
+            "",
+            "",
+            false,
+            "No releases found yet.",
+        )
+    }
+    if http_status == 0i32 {
+        return update_info(
+            "error",
+            false,
+            "",
+            url,
+            "",
+            "",
+            false,
+            "Could not reach GitHub. Check your network, then try again.",
+        )
+    }
+    if http_status < 200i32 || http_status >= 300i32 {
+        return update_info(
+            "error",
+            false,
+            "",
+            url,
+            "",
+            "",
+            false,
+            "GitHub API returned ${http_status}.",
+        )
+    }
+
+    if first_published_release(body) is .None {
+        // Distinguish a JSON array with no eligible release from a body that
+        // is not a JSON array at all.
+        let open = skip_ws(body, 0u64)
+        if open >= body.len() || body.byte(open) != '[' {
+            return update_info(
+                "error",
+                false,
+                "",
+                url,
+                "",
+                "",
+                false,
+                "Could not parse GitHub releases response.",
+            )
+        }
+        return update_info(
+            "empty",
+            false,
+            "",
+            url,
+            "",
+            "",
+            false,
+            "No public releases available yet.",
+        )
+    }
+
+    let release = first_published_release(body) ?? 0u64
+    let tag_name = string_field(body, release, "tag_name")
+    let latest = strip_version(tag_name)
+    let prerelease = bool_field(body, release, "prerelease")
+    let html_url = string_field(body, release, "html_url")
+    let release_url = if html_url.len() > 0u64 { html_url } else { url }
+    let release_notes = string_field(body, release, "body")
+    let published_at = string_field(body, release, "published_at")
+    let cmp = compare_semver(current_version, latest)
+
+    if cmp < 0i32 {
+        let kind = if prerelease { " (pre-release)" } else { "" }
+        let msg = "Version ${latest}${kind} is available!"
+        return update_info("update", true, latest, release_url, release_notes, published_at, prerelease, msg)
+    }
+    if cmp == 0i32 {
+        let kind = if prerelease { " You are on the latest pre-release." } else { "" }
+        let msg = "You are on the latest version.${kind}"
+        return update_info("current", false, latest, release_url, release_notes, published_at, prerelease, msg)
+    }
+    let msg = "You are on ${current_version}, which is newer than the latest public release (${latest})."
+    update_info("ahead", false, latest, release_url, release_notes, published_at, prerelease, msg)
+}
+
+// ---------------------------------------------------------------------------
+// Aladhan Hijri auto-align
+// ---------------------------------------------------------------------------
+
+pub fn parse_hijri_response(body: str) -> Option<HijriObserved> {
+    let n = body.len()
+    let root = skip_ws(body, 0u64)
+    if root >= n || body.byte(root) != '{' { return .None }
+    let data_span = object_field(body, root, "data") ?? { return .None }
+    let data_open = skip_ws(body, data_span.0)
+    if data_open != data_span.0 || data_open >= n || body.byte(data_open) != '{' { return .None }
+    let hijri_span = object_field(body, data_open, "hijri") ?? { return .None }
+    let hijri_open = hijri_span.0
+    if hijri_open >= n || body.byte(hijri_open) != '{' { return .None }
+
+    let y = json_int_field(body, hijri_open, "year") ?? { return .None }
+    if y < 1i64 || y > 9999i64 { return .None }
+    let d = json_int_field(body, hijri_open, "day") ?? { return .None }
+    if d < 1i64 || d > 30i64 { return .None }
+
+    let month_span = object_field(body, hijri_open, "month") ?? { return .None }
+    let m_val: i64 = if body.byte(month_span.0) == '{' {
+        json_int_field(body, month_span.0, "number") ?? { return .None }
+    } else {
+        scalar_int(body, month_span.0, month_span.1) ?? { return .None }
+    }
+    if m_val < 1i64 || m_val > 12i64 { return .None }
+
+    .Some(HijriObserved {
+        year: y.to_i32(),
+        month: m_val.to_u8(),
+        day: d.to_u8(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// ipwho.is geolocation
+// ---------------------------------------------------------------------------
+
+pub fn parse_geo_response(body: str) -> Option<GeoInfo> {
+    let n = body.len()
+    let root = skip_ws(body, 0u64)
+    if root >= n || body.byte(root) != '{' { return .None }
+    if object_field(body, root, "success") is .Some(ssp) {
+        if span_is_false(body, ssp.0, ssp.1) { return .None }
+    }
+    let lat = json_f64_field(body, root, "latitude") ?? { return .None }
+    let lon = json_f64_field(body, root, "longitude") ?? { return .None }
+    let city = string_field(body, root, "city")
+    if city.len() == 0u64 { return .None }
+    let country = string_field(body, root, "country")
+    let country_code = string_field(body, root, "country_code")
+
+    let tz_span = object_field(body, root, "timezone") ?? { return .None }
+    if body.byte(tz_span.0) != '{' { return .None }
+    let tz = string_field(body, tz_span.0, "id")
+    if tz.len() == 0u64 { return .None }
+
+    .Some(GeoInfo {
+        latitude: lat,
+        longitude: lon,
+        city: city,
+        country: country,
+        country_code: country_code,
+        timezone: tz,
+    })
+}

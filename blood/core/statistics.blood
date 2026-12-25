@@ -1,0 +1,432 @@
+/// Prayer completion history, period rates, and full-day streaks.
+namespace nanoprayer.statistics
+
+@derive(Eq, Copy, Show)
+pub struct DayLog {
+    pub date: nanoprayer.calendar.Date
+    pub mask: u8 = 0u8
+}
+
+@derive(Eq, Copy, Show)
+pub struct PeriodStats {
+    pub completed: u64
+    pub expected: u64
+    pub rate: f32
+}
+
+pub fn mask_of(done: [bool; 6]) -> u8 {
+    let m = 0u8
+    for i in 0u64..6u64 {
+        if done[i] { m |= (1u8 << i.to_u8()) }
+    }
+    m
+}
+
+pub fn mask_count(mask: u8) -> u64 {
+    let n = 0u64
+    for i in 0u64..6u64 {
+        if (mask & (1u8 << i.to_u8())) != 0u8 { n += 1u64 }
+    }
+    n
+}
+
+pub fn done_from_mask(mask: u8) -> [bool; 6] {
+    let out: [bool; 6] = [false, false, false, false, false, false]
+    for i in 0u64..6u64 {
+        out[i] = (mask & (1u8 << i.to_u8())) != 0u8
+    }
+    out
+}
+
+pub fn upsert(mut history: Vec<DayLog>, date: nanoprayer.calendar.Date, mask: u8) {
+    for i in 0..history.len() {
+        if history[i].date == date {
+            history[i].mask = mask
+            return
+        }
+    }
+    history.push(DayLog { date, mask })
+    history.sort_by(|a, b| -> std.Ordering {
+        let av = nanoprayer.calendar.day_number(a.date)
+        let bv = nanoprayer.calendar.day_number(b.date)
+        if av < bv { .Less } else if av > bv { .Greater } else { .Equal }
+    })
+}
+
+pub fn get_mask(history: Vec<DayLog>, date: nanoprayer.calendar.Date) -> u8 {
+    for i in 0..history.len() {
+        if history[i].date == date { return history[i].mask }
+    }
+    0u8
+}
+
+/// Completed and expected counts over an inclusive civil-date range. `today_mask`
+/// overlays the live day, since it may not be rolled into `history` yet.
+pub fn period(history: Vec<DayLog>, start: nanoprayer.calendar.Date, end: nanoprayer.calendar.Date, today: nanoprayer.calendar.Date, today_mask: u8) -> PeriodStats {
+    let completed = 0u64
+    let n0 = nanoprayer.calendar.day_number(start)
+    let n1 = nanoprayer.calendar.day_number(end)
+    if n1 < n0 {
+        return PeriodStats { completed: 0u64, expected: 0u64, rate: 0.0 }
+    }
+    let total_days = (n1 - n0 + 1i64).to_u64()
+    let expected = total_days * 6u64
+    for i in 0..history.len() {
+        let e = history[i]
+        let dn = nanoprayer.calendar.day_number(e.date)
+        if dn >= n0 && dn <= n1 && e.date != today {
+            completed += mask_count(e.mask)
+        }
+    }
+    let tn = nanoprayer.calendar.day_number(today)
+    if tn >= n0 && tn <= n1 {
+        completed += mask_count(today_mask)
+    }
+    let rate = if expected > 0u64 { completed.to_f32() / expected.to_f32() } else { 0.0 }
+    PeriodStats { completed, expected, rate }
+}
+
+/// Current full-day streak ending today (or yesterday when today is still in
+/// progress) and the best full-day run recorded in history.
+pub fn streaks(history: Vec<DayLog>, today: nanoprayer.calendar.Date, today_mask: u8) -> (u64, u64) {
+    let today_full = mask_count(today_mask) == 6u64
+    let anchor = if today_full { today } else { nanoprayer.calendar.add_days(today, -1i64) }
+    let cur = 0u64
+    let mut_step = 0i64
+    let walking = true
+    while walking {
+        let d = nanoprayer.calendar.add_days(anchor, -mut_step)
+        let mask = if d == today { today_mask } else { get_mask(history, d) }
+        if mask_count(mask) == 6u64 {
+            cur += 1u64
+            mut_step += 1i64
+        } else {
+            break
+        }
+    }
+    let best = 0u64
+    let run = 0u64
+    let prev_day = -999999999i64
+    for i in 0..history.len() {
+        let e = history[i]
+        if mask_count(e.mask) == 6u64 {
+            let dn = nanoprayer.calendar.day_number(e.date)
+            if dn == prev_day + 1i64 { run += 1u64 } else { run = 1u64 }
+            if run > best { best = run }
+            prev_day = dn
+        } else {
+            run = 0u64
+            prev_day = -999999999i64
+        }
+    }
+    let best_all = if cur > best { cur } else { best }
+    (cur, best_all)
+}
+
+@derive(Show)
+pub struct TimelinePoint {
+    pub label: str
+    pub completed: u64
+    pub expected: u64
+    pub rate: f32
+}
+
+@derive(Show)
+pub struct PeriodDetail {
+    pub completed: u64
+    pub expected: u64
+    pub rate: f32
+    pub per_completed: [u64; 6]
+    pub per_expected: [u64; 6]
+    pub timeline: Vec<TimelinePoint>
+}
+
+@derive(Copy, Show)
+struct DayBreakdown {
+    pub date: nanoprayer.calendar.Date
+    pub completed: u64
+    pub expected: u64
+    pub per_completed: [u64; 6]
+    pub per_expected: [u64; 6]
+}
+
+/// Percentage 0..100 rounded to one decimal, matching the Rust reference.
+pub fn percentage(completed: u64, expected: u64) -> f32 {
+    if expected == 0u64 {
+        0.0f32
+    } else {
+        ((completed.to_f32() / expected.to_f32()) * 1000.0f32).round() / 10.0f32
+    }
+}
+
+/// Whether each of the six prayer times has passed at `now`.
+pub fn due_mask(times: [i64; 6], now: i64) -> [bool; 6] {
+    let out: [bool; 6] = [false; 6]
+    for i in 0u64..6u64 {
+        out[i] = times[i] <= now
+    }
+    out
+}
+
+fn day_breakdown(
+    history: Vec<DayLog>,
+    d: nanoprayer.calendar.Date,
+    today: nanoprayer.calendar.Date,
+    today_mask: u8,
+    today_due: [bool; 6],
+) -> DayBreakdown {
+    let mask = if d == today { today_mask } else { get_mask(history, d) }
+    let per_c: [u64; 6] = [0u64; 6]
+    let per_e: [u64; 6] = [0u64; 6]
+    let completed = 0u64
+    let expected = 0u64
+    let dn = nanoprayer.calendar.day_number(d)
+    let tn = nanoprayer.calendar.day_number(today)
+    for i in 0u64..6u64 {
+        let logged = (mask & (1u8 << i.to_u8())) != 0u8
+        if logged {
+            per_c[i] = 1u64
+            completed += 1u64
+        }
+        let due = if dn < tn {
+            true
+        } else if d == today {
+            today_due[i] || logged
+        } else {
+            false
+        }
+        if due {
+            per_e[i] = 1u64
+            expected += 1u64
+        }
+    }
+    DayBreakdown { date: d, completed: completed, expected: expected, per_completed: per_c, per_expected: per_e }
+}
+
+fn short_date_label(d: nanoprayer.calendar.Date) -> str {
+    "${nanoprayer.calendar.month_name_short(d.month)} ${d.day}"
+}
+
+fn week_start(d: nanoprayer.calendar.Date) -> nanoprayer.calendar.Date {
+    let wd = nanoprayer.calendar.weekday_mon0(d).to_i64()
+    nanoprayer.calendar.add_days(d, 0i64 - wd)
+}
+
+fn month_label(year: i32, month: u8) -> str {
+    "${nanoprayer.calendar.month_name_short(month)} ${year}"
+}
+
+/// Period counts per prayer plus a bucketed completion timeline. Mirrors the
+/// Rust build_day_statistics, build_period_statistics, and build_timeline.
+pub fn detail(
+    history: Vec<DayLog>,
+    start: nanoprayer.calendar.Date,
+    end: nanoprayer.calendar.Date,
+    today: nanoprayer.calendar.Date,
+    today_mask: u8,
+    today_due: [bool; 6],
+) -> PeriodDetail {
+    let n0 = nanoprayer.calendar.day_number(start)
+    let n1 = nanoprayer.calendar.day_number(end)
+    if n1 < n0 {
+        let empty_timeline: Vec<TimelinePoint> = []
+        return PeriodDetail {
+            completed: 0u64
+            expected: 0u64
+            rate: 0.0f32
+            per_completed: [0u64; 6]
+            per_expected: [0u64; 6]
+            timeline: empty_timeline
+        }
+    }
+
+    let days: Vec<DayBreakdown> = []
+    let d = start
+    let cursor = n0
+    while cursor <= n1 {
+        days.push(day_breakdown(history, d, today, today_mask, today_due))
+        d = nanoprayer.calendar.add_days(d, 1i64)
+        cursor += 1i64
+    }
+
+    let total_c = 0u64
+    let total_e = 0u64
+    let per_c: [u64; 6] = [0u64; 6]
+    let per_e: [u64; 6] = [0u64; 6]
+    let day_count = days.len()
+    for j in 0..day_count {
+        let day = days[j]
+        total_c += day.completed
+        total_e += day.expected
+        for i in 0u64..6u64 {
+            per_c[i] += day.per_completed[i]
+            per_e[i] += day.per_expected[i]
+        }
+    }
+
+    let timeline: Vec<TimelinePoint> = []
+    if day_count <= 14u64 {
+        for j in 0..day_count {
+            let day = days[j]
+            timeline.push(TimelinePoint {
+                label: short_date_label(day.date)
+                completed: day.completed
+                expected: day.expected
+                rate: percentage(day.completed, day.expected)
+            })
+        }
+    } else if day_count <= 62u64 {
+        let cur_key = 0i64
+        let cur_start = start
+        let c = 0u64
+        let e = 0u64
+        let have = false
+        for j in 0..day_count {
+            let day = days[j]
+            let wk = week_start(day.date)
+            let key = nanoprayer.calendar.day_number(wk)
+            if have && key != cur_key {
+                timeline.push(TimelinePoint {
+                    label: "Week of ${short_date_label(cur_start)}"
+                    completed: c
+                    expected: e
+                    rate: percentage(c, e)
+                })
+                c = 0u64
+                e = 0u64
+            }
+            cur_key = key
+            cur_start = wk
+            c += day.completed
+            e += day.expected
+            have = true
+        }
+        if have {
+            timeline.push(TimelinePoint {
+                label: "Week of ${short_date_label(cur_start)}"
+                completed: c
+                expected: e
+                rate: percentage(c, e)
+            })
+        }
+    } else {
+        let cur_year = 0i32
+        let cur_month = 0u8
+        let c = 0u64
+        let e = 0u64
+        let have = false
+        for j in 0..day_count {
+            let day = days[j]
+            let dt = day.date
+            if have && (dt.year != cur_year || dt.month != cur_month) {
+                timeline.push(TimelinePoint {
+                    label: month_label(cur_year, cur_month)
+                    completed: c
+                    expected: e
+                    rate: percentage(c, e)
+                })
+                c = 0u64
+                e = 0u64
+            }
+            cur_year = dt.year
+            cur_month = dt.month
+            c += day.completed
+            e += day.expected
+            have = true
+        }
+        if have {
+            timeline.push(TimelinePoint {
+                label: month_label(cur_year, cur_month)
+                completed: c
+                expected: e
+                rate: percentage(c, e)
+            })
+        }
+    }
+
+    PeriodDetail {
+        completed: total_c
+        expected: total_e
+        rate: percentage(total_c, total_e)
+        per_completed: per_c
+        per_expected: per_e
+        timeline: timeline
+    }
+}
+
+/// Full-day streaks aligned to the Rust build_streaks model. A day counts as
+/// full when it has expected prayers and all of them completed. Days with zero
+/// expected prayers do not break or extend the streak.
+pub fn streaks_ext(
+    history: Vec<DayLog>,
+    all_time_start: nanoprayer.calendar.Date,
+    today: nanoprayer.calendar.Date,
+    today_mask: u8,
+    today_due: [bool; 6],
+) -> (u64, u64) {
+    let due_count = 0u64
+    let due_bits = 0u8
+    for i in 0u64..6u64 {
+        if today_due[i] {
+            due_count += 1u64
+            due_bits |= (1u8 << i.to_u8())
+        }
+    }
+    let start_n = nanoprayer.calendar.day_number(all_time_start)
+    let today_n = nanoprayer.calendar.day_number(today)
+
+    let longest = 0u64
+    let running = 0u64
+    let cursor = start_n
+    while cursor <= today_n {
+        let d = nanoprayer.calendar.from_day_number(cursor)
+        let is_today = cursor == today_n
+        let exp = if is_today { due_count } else { 6u64 }
+        let mask = if is_today { today_mask } else { get_mask(history, d) }
+        let full = if is_today {
+            due_count > 0u64 && (mask & due_bits) == due_bits
+        } else {
+            mask_count(mask) == 6u64
+        }
+        if exp > 0u64 && full {
+            running += 1u64
+            if running > longest { longest = running }
+        } else if exp > 0u64 {
+            running = 0u64
+        }
+        cursor += 1i64
+    }
+
+    let current = 0u64
+    let back = today_n
+    let walking = back >= start_n
+    while walking {
+        let d = nanoprayer.calendar.from_day_number(back)
+        let is_today = back == today_n
+        let exp = if is_today { due_count } else { 6u64 }
+        let mask = if is_today { today_mask } else { get_mask(history, d) }
+        let full = if is_today {
+            due_count > 0u64 && (mask & due_bits) == due_bits
+        } else {
+            mask_count(mask) == 6u64
+        }
+        if exp == 0u64 {
+            if back == start_n {
+                walking = false
+            } else {
+                back -= 1i64
+            }
+        } else if full {
+            current += 1u64
+            if back == start_n {
+                walking = false
+            } else {
+                back -= 1i64
+            }
+        } else {
+            walking = false
+        }
+    }
+
+    (current, longest)
+}

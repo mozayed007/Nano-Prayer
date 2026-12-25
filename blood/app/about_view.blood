@@ -1,0 +1,250 @@
+/// About page: serene centered single-card showcase matching Tauri v0.1.21.
+namespace nanoprayer.app.about_view
+
+pub const APP_VERSION: str = "0.1.22"
+
+fn date_only(iso: str) -> str {
+    let parts = iso.split("T")
+    if parts.len() > 0u64 {
+        let d = parts[0].clone()
+        if d.len() >= 10u64 { d } else { iso.clone() }
+    } else {
+        iso.clone()
+    }
+}
+
+fn release_meta(latest: str, published: str, prerelease: bool) -> str {
+    let tag = if prerelease { " (pre-release)" } else { "" }
+    let d = date_only(published)
+    if d != "" {
+        "Latest release: ${latest}${tag} · ${d}"
+    } else {
+        "Latest release: ${latest}${tag}"
+    }
+}
+
+fn update_ink(s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) -> ui.Color {
+    if s.update_state == "error" {
+        pal.danger
+    } else if s.update_available || s.update_state == "update" {
+        pal.ok
+    } else if s.update_state == "ahead" {
+        pal.accent
+    } else {
+        pal.muted
+    }
+}
+
+fn clean_update_status(s: nanoprayer.app.AppState) -> str {
+    if s.update_message == "" {
+        return "Keep your app up to date".clone()
+    }
+    if s.update_state == "current" {
+        if s.update_prerelease {
+            return "You are on the latest pre-release.".clone()
+        }
+        return "You are on the latest version.".clone()
+    }
+    s.update_message.clone()
+}
+
+fn action_btn(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    bg: ui.Color,
+    hover: ui.Color,
+    fg: ui.Color,
+    border_ink: ui.Color,
+    move msg: nanoprayer.app.Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(border_ink)
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: st }, |mut v| {
+        v.on_click(move msg)
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+            color: .Some(fg)
+        }))
+    })
+}
+
+fn update_section(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        radius: 14.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.divider)
+        pad: ui.Insets.xy(20.0, 18.0)
+    })
+    v.col("about-update", ui.Box {
+        w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: box_st
+    }, |mut v| {
+        if s.update_checking {
+            let checking_text = if s.update_message == "" {
+                "Checking GitHub for updates..."
+            } else {
+                s.update_message.clone()
+            }
+            v.text("up-status", checking_text, v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                color: .Some(pal.accent)
+            }))
+        } else {
+            let status_text = clean_update_status(s)
+            let ink = update_ink(s, pal)
+            v.text("up-status", status_text, v.style(ui.Style {
+                font: ui.Font.sized(12.5, if s.update_message == "" { ui.FACE_REGULAR } else { ui.FACE_SEMIBOLD })
+                color: .Some(ink)
+            }))
+            if s.update_checked && s.update_latest != "" {
+                let meta = release_meta(s.update_latest, s.update_published, s.update_prerelease)
+                v.text("up-meta", meta, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(pal.muted)
+                }))
+            }
+            v.row("up-actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, justify: .Center }, |mut v| {
+                if s.update_available {
+                    let green_hover = ui.Color.mix_srgb(pal.ok, pal.text, 0.18)
+                    action_btn(
+                        mut v, "up-download", "Go to Download Page",
+                        pal.ok, green_hover, pal.on_accent, pal.ok,
+                        nanoprayer.app.Msg.OpenUpdatePage,
+                    )
+                    action_btn(
+                        mut v, "up-recheck", "Re-check",
+                        pal.surface, pal.accent_soft, pal.text, pal.divider,
+                        nanoprayer.app.Msg.CheckUpdates,
+                    )
+                } else {
+                    action_btn(
+                        mut v, "up-check", "Check for Updates",
+                        pal.surface, pal.accent_soft, pal.text, pal.divider,
+                        nanoprayer.app.Msg.CheckUpdates,
+                    )
+                    if s.update_state == "error" || s.update_state == "empty" {
+                        action_btn(
+                            mut v, "up-releases", "Open releases page",
+                            pal.surface, pal.accent_soft, pal.text, pal.divider,
+                            nanoprayer.app.Msg.OpenUpdatePage,
+                        )
+                    }
+                }
+            })
+        }
+    })
+}
+
+pub fn draw(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let base = nanoprayer.app.widgets.surface_style(pal, 20.0)
+    let top_tint = if pal.dark {
+        ui.Color.mix_srgb(pal.surface, ui.Color.from_rgb(0xffffffu32, 1.0), 0.055)
+    } else {
+        ui.Color.mix_srgb(pal.surface, pal.accent, 0.045)
+    }
+    let showcase_st = v.style(ui.Style {
+        bg: .None
+        gradient: .Some(ui.Gradient { from: top_tint, to: pal.surface, vertical: true })
+        pad: ui.Insets.xy(36.0, 32.0)
+        clip_children: true
+        ..base
+    })
+
+    v.scroll("about-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("about-center", ui.Box {
+            w: .Fill, h: .Hug, align: .Center, justify: .Center
+        }, |mut v| {
+            v.col("about-showcase", ui.Box {
+                w: .Fill, h: .Hug, max_w: 640.0, gap: 20.0, align: .Center, style: showcase_st
+            }, |mut v| {
+                // Aspect-ratio-preserving banner inside a rounded clipped frame
+                if !ui.ImageId.is_none(s.banner_img) {
+                    let img = nanoprayer.app.art.LoadedImage {
+                        id: s.banner_img, width: s.banner_w, height: s.banner_h
+                    }
+                    let aspect = nanoprayer.app.art.LoadedImage.aspect(img)
+                    let target_w: f32 = 420.0
+                    let target_h: f32 = if aspect > 0.1f32 { target_w / aspect } else { 140.0f32 }
+                    let banner_frame_st = v.style(ui.Style {
+                        radius: 12.0
+                        corners: .Squircle
+                        clip_children: true
+                    })
+                    let banner_img_st = v.style(ui.Style {
+                        radius: 12.0
+                        corners: .Squircle
+                        clip_children: true
+                    })
+                    v.col("about-banner-frame", ui.Box {
+                        w: .Fixed { pt: target_w }, h: .Fixed { pt: target_h }
+                        style: banner_frame_st
+                    }, |mut v| {
+                        v.image_styled("about-banner", ui.Size { w: target_w, h: target_h }, s.banner_img, banner_img_st)
+                    })
+                } else if !ui.ImageId.is_none(s.logo_img) {
+                    v.image("about-logo", ui.Size { w: 64.0, h: 64.0 }, s.logo_img)
+                } else {
+                    v.canvas("big-mark", ui.Size { w: 64.0, h: 64.0 }) { mut c, _ =>
+                        nanoprayer.app.widgets.brand_mark(mut c, pal)
+                    }
+                }
+
+                // Centered title + version
+                v.col("about-version", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    v.text("name", "NanoPrayer", v.style(ui.Style {
+                        font: ui.Font.sized(28.0, ui.FACE_BOLD)
+                        color: .Some(pal.text)
+                    }))
+                    v.text("ver", "VERSION ${APP_VERSION}", v.style(ui.Style {
+                        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                        color: .Some(pal.muted)
+                    }))
+                })
+
+                // Compact GitHub release update check card
+                update_section(mut v, s, pal)
+
+                // Clean Credits & License footer
+                nanoprayer.app.widgets.divider(mut v, "credits-div", pal)
+                v.col("about-credits", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    v.text("cap", "CREDITS & LICENSE", v.style(ui.Style {
+                        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.muted)
+                    }))
+                    v.row("credit-line", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                        v.text("by", "Banner and Icon Design by", v.style(ui.Style {
+                            font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                            color: .Some(pal.muted)
+                        }))
+                        let link_st = v.style(ui.Style {
+                            hover_bg: .Some(pal.accent_soft)
+                            radius: 6.0
+                            corners: .Rounded
+                            pad: ui.Insets.xy(4.0, 1.0)
+                        })
+                        v.row("credit-link", ui.Box { w: .Hug, h: .Hug, align: .Center, style: link_st }, |mut v| {
+                            v.on_click(nanoprayer.app.Msg.OpenCreditsLink)
+                            v.text("author", "AhmedV19", v.style(ui.Style {
+                                font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                                color: .Some(pal.accent)
+                            }))
+                        })
+                    })
+                    v.text("license", "MIT License · Original app by Mo Zayed", v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                        color: .Some(pal.faint)
+                    }))
+                })
+            })
+        })
+    })
+}

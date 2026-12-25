@@ -1,0 +1,14 @@
+namespace nanoprayer.qibla
+
+test "qibla from New York points east-northeast" {
+    let q = qibla(40.7128, -74.0060)
+    assert (q.degrees_from_north - 58.48).abs() < 0.1
+    assert q.cardinal == "ENE"
+    assert q.distance_km > 10000.0
+}
+
+test "qibla from Cairo" {
+    let q = qibla(30.0444, 31.2357)
+    assert (q.degrees_from_north - 136.0).abs() < 1.0
+    assert q.cardinal == "SE"
+}

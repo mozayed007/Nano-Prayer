@@ -1,0 +1,304 @@
+/// Pure-Blood sky model for the Today illustration: solar and lunar positions,
+/// palette blending, moon illumination, and the 500 x 252 projection.
+namespace nanoprayer.sky
+
+@derive(Copy, Show)
+pub struct Rgb {
+    pub r: f32
+    pub g: f32
+    pub b: f32
+}
+
+@derive(Copy, Show)
+pub struct Palette {
+    pub top: Rgb
+    pub base: Rgb
+    pub glow: Rgb
+    pub ridge: Rgb
+    pub far: Rgb
+    pub near: Rgb
+    pub lights: Rgb
+}
+
+@derive(Copy, Show)
+pub struct Projected {
+    pub x: f32
+    pub y: f32
+    pub visible: bool
+}
+
+@derive(Copy, Show)
+pub struct MoonProjected {
+    pub x: f32
+    pub y: f32
+    pub visible: bool
+    pub phase: u8
+    pub fraction: f32
+    pub rotation: f32
+    pub opacity: f32
+}
+
+@derive(Copy, Show)
+pub struct SkyData {
+    pub palette: Palette
+    pub stars: f32
+    pub birds: f32
+    pub sun: Projected
+    pub moon: MoonProjected
+    pub altitude: f32
+    pub azimuth: f32
+}
+
+@derive(Copy, Show)
+pub struct SkyEvent {
+    pub kind: u8
+    pub minute: i64
+}
+
+const PI: f64 = 3.141_592_653_589_793
+const RAD: f64 = PI / 180.0
+
+fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    Rgb { r: r.to_f32() / 255.0, g: g.to_f32() / 255.0, b: b.to_f32() / 255.0 }
+}
+
+pub fn palette_night() -> Palette {
+    Palette { top: rgb(11u8, 21u8, 53u8), base: rgb(36u8, 53u8, 106u8), glow: rgb(117u8, 109u8, 158u8),
+        ridge: rgb(55u8, 57u8, 103u8), far: rgb(37u8, 44u8, 81u8), near: rgb(16u8, 24u8, 50u8), lights: rgb(255u8, 212u8, 138u8) }
+}
+pub fn palette_predawn() -> Palette {
+    Palette { top: rgb(21u8, 34u8, 73u8), base: rgb(82u8, 84u8, 138u8), glow: rgb(234u8, 159u8, 164u8),
+        ridge: rgb(104u8, 88u8, 136u8), far: rgb(57u8, 57u8, 101u8), near: rgb(28u8, 34u8, 65u8), lights: rgb(255u8, 218u8, 158u8) }
+}
+pub fn palette_dawn() -> Palette {
+    Palette { top: rgb(51u8, 57u8, 106u8), base: rgb(157u8, 120u8, 165u8), glow: rgb(255u8, 207u8, 151u8),
+        ridge: rgb(173u8, 120u8, 146u8), far: rgb(105u8, 78u8, 121u8), near: rgb(48u8, 44u8, 80u8), lights: rgb(255u8, 220u8, 150u8) }
+}
+pub fn palette_morning() -> Palette {
+    Palette { top: rgb(21u8, 69u8, 104u8), base: rgb(84u8, 161u8, 190u8), glow: rgb(255u8, 225u8, 171u8),
+        ridge: rgb(128u8, 157u8, 176u8), far: rgb(72u8, 111u8, 137u8), near: rgb(30u8, 66u8, 95u8), lights: rgb(196u8, 215u8, 213u8) }
+}
+pub fn palette_noon() -> Palette {
+    Palette { top: rgb(12u8, 65u8, 111u8), base: rgb(48u8, 139u8, 210u8), glow: rgb(188u8, 232u8, 255u8),
+        ridge: rgb(107u8, 166u8, 203u8), far: rgb(61u8, 114u8, 158u8), near: rgb(22u8, 62u8, 97u8), lights: rgb(152u8, 191u8, 214u8) }
+}
+pub fn palette_afternoon() -> Palette {
+    Palette { top: rgb(34u8, 64u8, 101u8), base: rgb(97u8, 149u8, 190u8), glow: rgb(255u8, 209u8, 144u8),
+        ridge: rgb(166u8, 135u8, 137u8), far: rgb(100u8, 92u8, 118u8), near: rgb(50u8, 54u8, 78u8), lights: rgb(243u8, 206u8, 148u8) }
+}
+pub fn palette_sunset() -> Palette {
+    Palette { top: rgb(64u8, 44u8, 96u8), base: rgb(180u8, 87u8, 121u8), glow: rgb(255u8, 175u8, 85u8),
+        ridge: rgb(166u8, 88u8, 115u8), far: rgb(89u8, 52u8, 93u8), near: rgb(41u8, 32u8, 62u8), lights: rgb(255u8, 206u8, 122u8) }
+}
+pub fn palette_dusk() -> Palette {
+    Palette { top: rgb(27u8, 28u8, 72u8), base: rgb(89u8, 66u8, 136u8), glow: rgb(255u8, 130u8, 107u8),
+        ridge: rgb(117u8, 68u8, 119u8), far: rgb(66u8, 45u8, 96u8), near: rgb(28u8, 26u8, 59u8), lights: rgb(255u8, 205u8, 133u8) }
+}
+
+fn ramp(value: f32, start: f32, end: f32) -> f32 {
+    let t = (value - start) / (end - start)
+    if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+}
+
+fn blend_color(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    if t <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t }
+}
+
+fn blend(a: Palette, b: Palette, t: f32) -> Palette {
+    Palette {
+        top: blend_color(a.top, b.top, t), base: blend_color(a.base, b.base, t),
+        glow: blend_color(a.glow, b.glow, t), ridge: blend_color(a.ridge, b.ridge, t),
+        far: blend_color(a.far, b.far, t), near: blend_color(a.near, b.near, t),
+        lights: blend_color(a.lights, b.lights, t),
+    }
+}
+
+pub fn palette_for(altitude: f32, hours_from_noon: f32) -> Palette {
+    let rising = hours_from_noon < 0.0
+    let twilight = if rising { palette_predawn() } else { palette_dusk() }
+    let horizon = if rising { palette_dawn() } else { palette_sunset() }
+    if altitude < -6.0 {
+        return blend(palette_night(), twilight, ramp(altitude, -18.0, -6.0))
+    }
+    if altitude < 1.0 {
+        return blend(twilight, horizon, ramp(altitude, -6.0, 1.0))
+    }
+    let day_base = if rising { palette_morning() } else { palette_afternoon() }
+    let daylight = blend(day_base, palette_noon(), ramp(hours_from_noon.abs(), 4.0, 1.0))
+    blend(horizon, daylight, ramp(altitude, 1.0, 17.0))
+}
+
+/// Project altitude/azimuth onto the sky illustration (TS sky.ts project()).
+pub fn project(altitude: f32, azimuth: f32, horizon: f32) -> Projected {
+    let alt_r = altitude.to_f64() * RAD
+    let az_r = azimuth.to_f64() * RAD
+    let east = alt_r.cos() * az_r.sin()
+    let x = 201.0 - 96.0 * east.to_f32()
+    let y = 151.0 - 119.0 * alt_r.sin().to_f32()
+    Projected { x, y, visible: altitude >= horizon }
+}
+
+@derive(Copy)
+pub struct SunPos {
+    pub altitude: f32
+    pub azimuth: f32
+}
+
+@derive(Copy)
+pub struct MoonPos {
+    pub altitude: f32
+    pub azimuth: f32
+    pub parallactic_angle: f32
+}
+
+fn sidereal_deg(unix_secs: i64, longitude: f64) -> f64 {
+    let d = unix_secs.to_f64() / 86400.0 - 0.5 + 2440588.0 - 2451545.0
+    let gmst = 280.46061837 + 360.98564736629 * d
+    gmst + longitude
+}
+
+fn ecliptic_to_equatorial(lon: f64, lat: f64) -> (f64, f64) {
+    let eps = 23.439291 * RAD
+    let l = lon * RAD
+    let b = lat * RAD
+    let ra = ((l.sin() * eps.cos() - b.tan() * eps.sin()).atan2(l.cos())) / RAD
+    let dec = (b.sin() * eps.cos() + b.cos() * eps.sin() * l.sin()).asin() / RAD
+    (ra, dec)
+}
+
+fn alt_az_from_ra_dec(ra: f64, dec: f64, lat: f64, unix_secs: i64, lng: f64) -> (f64, f64, f64) {
+    let lst = sidereal_deg(unix_secs, lng)
+    let hour_angle = (lst - ra) * RAD
+    let phi = lat * RAD
+    let dec_r = dec * RAD
+    let sin_alt = phi.sin() * dec_r.sin() + phi.cos() * dec_r.cos() * hour_angle.cos()
+    let alt = sin_alt.clamp(-1.0, 1.0).asin() / RAD
+    let az = (hour_angle.sin().atan2(hour_angle.cos() * phi.sin() - dec_r.tan() * phi.cos()) / RAD + 540.0) % 360.0
+    (alt, az, hour_angle)
+}
+
+pub fn sun_position(unix_secs: i64, latitude: f64, longitude: f64) -> SunPos {
+    let jd = unix_secs.to_f64() / 86400.0 + 2440587.5
+    let coords = nanoprayer.astro.solar_coordinates(jd)
+    let (alt, az, _) = alt_az_from_ra_dec(
+        coords.right_ascension,
+        coords.declination, latitude, unix_secs, longitude,
+    )
+    // Refraction correction for displayed altitude.
+    let corrected = if alt > -1.0 {
+        alt + 0.0002967 / (alt * RAD + 0.00312536 / (alt * RAD + 0.08901179)).tan() / RAD
+    } else {
+        alt
+    }
+    SunPos { altitude: corrected.to_f32(), azimuth: az.to_f32() }
+}
+
+fn moon_ecliptic_longitude_lat(unix_secs: i64) -> (f64, f64, f64) {
+    let d = unix_secs.to_f64() / 86400.0 - 0.5 + 2440588.0 - 2451545.0
+    let lp = 218.3164477 + 13.17639648 * d
+    let d_elong = 297.8501921 + 12.19074912 * d
+    let m = 357.5291092 + 0.98560028 * d
+    let mp = 134.9633964 + 13.06499295 * d
+    let f = 93.2720950 + 13.22935024 * d
+    let lon = lp + 6.289 * (mp * RAD).sin() + 1.274 * ((2.0 * d_elong - mp) * RAD).sin()
+        + 0.658 * ((2.0 * d_elong) * RAD).sin() + 0.214 * ((2.0 * mp) * RAD).sin()
+        - 0.186 * (m * RAD).sin() - 0.114 * ((2.0 * f) * RAD).sin()
+    let lat = 5.128 * (f * RAD).sin() + 0.280 * ((mp + f) * RAD).sin()
+        + 0.277 * ((mp - f) * RAD).sin() + 0.173 * ((2.0 * d_elong - f) * RAD).sin()
+    // Sun apparent longitude via the existing solar series.
+    let jd = unix_secs.to_f64() / 86400.0 + 2440587.5
+    let jc = (jd - 2451545.0) / 36525.0
+    let sun_lon = nanoprayer.astro.apparent_solar_longitude(jc, nanoprayer.astro.mean_solar_longitude(jc))
+    (lon, lat, sun_lon)
+}
+
+pub fn moon_position(unix_secs: i64, latitude: f64, longitude: f64) -> MoonPos {
+    let (lon, lat, _) = moon_ecliptic_longitude_lat(unix_secs)
+    let (ra, dec) = ecliptic_to_equatorial(lon, lat)
+    let (alt, az, hour_angle) = alt_az_from_ra_dec(ra, dec, latitude, unix_secs, longitude)
+    let topo = alt - 0.9507 * (alt * RAD).cos()
+    let phi = latitude * RAD
+    let dec_r = dec * RAD
+    let pa = hour_angle.sin().atan2(phi.tan() * dec_r.cos() - dec_r.sin() * hour_angle.cos()) / RAD
+    MoonPos { altitude: topo.to_f32(), azimuth: az.to_f32(), parallactic_angle: pa.to_f32() }
+}
+
+pub fn moon_fraction_and_phase(unix_secs: i64) -> (f32, u8, f32) {
+    let (moon_lon, _, sun_lon) = moon_ecliptic_longitude_lat(unix_secs)
+    let elong = (moon_lon - sun_lon).rem_euclid(360.0)
+    let frac = (1.0 - (elong * RAD).cos()) / 2.0
+    let phase = elong / 360.0
+    let idx = (((phase * 8.0).round().to_i64()) % 8i64 + 8i64) % 8i64
+    (frac.to_f32(), idx.to_u8(), phase.to_f32())
+}
+
+pub fn sky_at(unix_secs: i64, latitude: f64, longitude: f64) -> SkyData {
+    let sun_pos = sun_position(unix_secs, latitude, longitude)
+    let moon_pos = moon_position(unix_secs, latitude, longitude)
+    let (frac, phase, _) = moon_fraction_and_phase(unix_secs)
+    // Solar noon for the UTC date gives hours-from-noon for palette timing.
+    let date = nanoprayer.calendar.civil_date_at(unix_secs, 0i64)
+    let geo = nanoprayer.astro.Geo { lat: latitude, lng: longitude }
+    let hours = if nanoprayer.astro.solar_time_new(date, geo) is .Some(st) {
+        (unix_secs - st.transit).to_f32() / 3600.0
+    } else {
+        0.0f32
+    }
+    let pal = palette_for(sun_pos.altitude, hours)
+    let stars = ramp(sun_pos.altitude, -3.0, -14.0)
+    let birds = ramp(sun_pos.altitude, 1.0, 10.0)
+    let sun = project(sun_pos.altitude, sun_pos.azimuth, -0.5)
+    let mp = project(moon_pos.altitude, moon_pos.azimuth, -0.27)
+    let opacity = 1.0 - 0.6 * ramp(sun_pos.altitude, -4.0, 12.0)
+    let rotation = moon_pos.parallactic_angle - 90.0
+    SkyData {
+        palette: pal
+        stars
+        birds
+        sun
+        moon: MoonProjected { x: mp.x, y: mp.y, visible: mp.visible, phase: phase, fraction: frac, rotation, opacity }
+        altitude: sun_pos.altitude
+        azimuth: sun_pos.azimuth
+    }
+}
+
+pub fn phase_name(idx: u8) -> str {
+    match idx {
+        0u8 => "New moon", 1u8 => "Waxing crescent", 2u8 => "First quarter",
+        3u8 => "Waxing gibbous", 4u8 => "Full moon", 5u8 => "Waning gibbous",
+        6u8 => "Last quarter", _ => "Waning crescent",
+    }
+}
+
+pub fn event_kind_name(kind: u8) -> str {
+    match kind {
+        2u8 => "Dawn", 1u8 => "Sunrise", 3u8 => "Solar noon",
+        4u8 => "Sunset", 5u8 => "Dusk", _ => "Night",
+    }
+}
+
+/// Local-day solar events as rounded minute timestamps. Kinds: 1 sunrise,
+/// 2 dawn, 3 solar noon, 4 sunset, 5 dusk, 6 night.
+pub fn day_events(zone: str, now: i64, geo: nanoprayer.astro.Geo) -> Vec<SkyEvent> {
+    let date = nanoprayer.zone.local_date(zone, now)
+    let out: Vec<SkyEvent> = []
+    if nanoprayer.astro.solar_time_new(date, geo) is .Some(st) {
+        let first = nanoprayer.calendar.day_number(date) * 86400i64
+        let last = first + 86399i64
+        let dawn = nanoprayer.astro.solar_time_for_angle(st, -6.0, false)
+        let sunrise = st.sunrise
+        let noon = st.transit
+        let sunset = st.sunset
+        let dusk = nanoprayer.astro.solar_time_for_angle(st, -6.0, true)
+        let night = nanoprayer.astro.solar_time_for_angle(st, -18.0, true)
+        if dawn is .Some(t) && t >= first && t <= last { out.push(SkyEvent { kind: 2u8, minute: t / 60i64 }) }
+        if sunrise >= first && sunrise <= last { out.push(SkyEvent { kind: 1u8, minute: sunrise / 60i64 }) }
+        if noon >= first && noon <= last { out.push(SkyEvent { kind: 3u8, minute: noon / 60i64 }) }
+        if sunset >= first && sunset <= last { out.push(SkyEvent { kind: 4u8, minute: sunset / 60i64 }) }
+        if dusk is .Some(t) && t >= first && t <= last { out.push(SkyEvent { kind: 5u8, minute: t / 60i64 }) }
+        if night is .Some(t) && t >= first && t <= last { out.push(SkyEvent { kind: 6u8, minute: t / 60i64 }) }
+    }
+    out
+}

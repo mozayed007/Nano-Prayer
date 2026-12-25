@@ -1,0 +1,36 @@
+namespace nanoprayer.calendar
+
+test "civil round trip across leap years" {
+    for n in [-25567i64, 0i64, 11016i64, 20089i64, 25567i64] {
+        let d = from_day_number(n)
+        assert day_number(d) == n
+    }
+    assert from_ymd(2024, 2, 29) == .Some(Date { year: 2024, month: 2, day: 29 })
+    assert from_ymd(2026, 2, 29) == .None
+    assert from_ymd(2026, 13, 1) == .None
+}
+
+test "julian day and weekday" {
+    let d = Date { year: 1970, month: 1, day: 1 }
+    assert day_number(d) == 0
+    assert julian_day_number(d) == 2440588
+    assert weekday_mon0(d) == 3u8
+    assert weekday_sun0(d) == 4u8
+    let j = Date { year: 2000, month: 1, day: 1 }
+    assert julian_day_number(j) == 2451545
+    assert weekday_mon0(j) == 5u8
+}
+
+test "tabular hijri converts both ways" {
+    let epoch = Date { year: 622, month: 7, day: 19 }
+    assert gregorian_to_hijri(epoch) == HijriDate { year: 1, month: 1, day: 1 }
+    let h = HijriDate { year: 1447, month: 7, day: 10 }
+    assert gregorian_to_hijri(hijri_to_gregorian(h)) == h
+}
+
+test "time formatting" {
+    assert format_hm(0, 0) == "00:00"
+    assert format_hm(0, 7200) == "02:00"
+    assert date_time_at(1797986400, 7200).date == Date { year: 2026, month: 12, day: 23 }
+    assert format_hijri_english(HijriDate { year: 1447, month: 7, day: 10 }) == "10 Rajab 1447"
+}

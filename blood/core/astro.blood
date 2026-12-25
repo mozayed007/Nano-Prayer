@@ -1,0 +1,423 @@
+/// Astronomical Algorithms solar position and event times.
+///
+/// Blood port of the formula set used by NanoPrayer's existing Rust prayer engine
+/// (originally from the MIT-licensed `salah` crate, itself after Jean Meeus,
+/// *Astronomical Algorithms*). All angles are in degrees; timestamps are Unix seconds.
+namespace nanoprayer.astro
+
+@derive(Copy, Show)
+pub struct Geo {
+    pub lat: f64
+    pub lng: f64
+}
+
+@derive(Copy)
+pub struct SolarCoords {
+    pub declination: f64
+    pub right_ascension: f64
+    pub apparent_sidereal_time: f64
+}
+
+@derive(Copy)
+pub struct SolarTime {
+    pub day0_secs: i64
+    pub geo: Geo
+    pub solar: SolarCoords
+    pub prev_solar: SolarCoords
+    pub next_solar: SolarCoords
+    pub approx_transit: f64
+    pub transit: i64
+    pub sunrise: i64
+    pub sunset: i64
+}
+
+const PI: f64 = 3.141_592_653_589_793
+
+@inline
+pub fn to_rad(deg: f64) -> f64 { deg * PI / 180.0 }
+
+@inline
+pub fn from_rad(rad: f64) -> f64 { rad * 180.0 / PI }
+
+/// Normalize an angle into [0, 360).
+@inline
+pub fn unwind(deg: f64) -> f64 { deg - 360.0 * (deg / 360.0).floor() }
+
+/// Shift an angle by a multiple of 360 into [-180, 180].
+@inline
+pub fn quadrant_shift(deg: f64) -> f64 {
+    if deg >= -180.0 && deg <= 180.0 {
+        deg
+    } else {
+        deg - 360.0 * (deg / 360.0).round()
+    }
+}
+
+@inline
+fn floor_div_i64(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0i64 { q - 1i64 } else { q }
+}
+
+pub fn mean_solar_longitude(jc: f64) -> f64 {
+    unwind(280.4664567 + 36000.76983 * jc + 0.0003032 * jc * jc)
+}
+
+pub fn mean_lunar_longitude(jc: f64) -> f64 {
+    unwind(218.3165 + 481267.8813 * jc)
+}
+
+pub fn ascending_lunar_node_longitude(jc: f64) -> f64 {
+    unwind(125.04452 - 1934.136261 * jc + 0.0020708 * jc * jc + jc * jc * jc / 450000.0)
+}
+
+pub fn mean_solar_anomaly(jc: f64) -> f64 {
+    unwind(357.52911 + 35999.05029 * jc - 0.0001537 * jc * jc)
+}
+
+pub fn solar_equation_of_the_center(jc: f64, mean_anomaly: f64) -> f64 {
+    let m = to_rad(mean_anomaly)
+    let term1 = (1.914602 - (0.004817 * jc) - (0.000014 * jc * jc)) * m.sin()
+    let term2 = (0.019993 - (0.000101 * jc)) * (2.0 * m).sin()
+    let term3 = 0.000289 * (3.0 * m).sin()
+    term1 + term2 + term3
+}
+
+pub fn apparent_solar_longitude(jc: f64, mean_longitude: f64) -> f64 {
+    let longitude = mean_longitude + solar_equation_of_the_center(jc, mean_solar_anomaly(jc))
+    let omega = 125.04 - (1934.136 * jc)
+    unwind(longitude - 0.00569 - (0.00478 * to_rad(omega).sin()))
+}
+
+pub fn mean_obliquity_of_the_ecliptic(jc: f64) -> f64 {
+    let term1 = 23.439291
+    let term2 = 0.013004167 * jc
+    let term3 = 0.0000001639 * jc * jc
+    let term4 = 0.0000005036 * jc * jc * jc
+    term1 - term2 - term3 + term4
+}
+
+pub fn apparent_obliquity_of_the_ecliptic(jc: f64, mean_obliq: f64) -> f64 {
+    let degrees = 125.04 - (1934.136 * jc)
+    mean_obliq + (0.00256 * to_rad(degrees).cos())
+}
+
+pub fn mean_sidereal_time(jc: f64) -> f64 {
+    let julian_day = (jc * 36525.0) + 2451545.0
+    let term1 = 280.46061837
+    let term2 = 360.98564736629 * (julian_day - 2451545.0)
+    let term3 = 0.000387933 * jc * jc
+    let term4 = jc * jc * jc / 38710000.0
+    unwind(term1 + term2 + term3 - term4)
+}
+
+pub fn nutation_in_longitude(solar_longitude: f64, lunar_longitude: f64, ascending_node: f64) -> f64 {
+    let term1 = (-17.2 / 3600.0) * to_rad(ascending_node).sin()
+    let term2 = (1.32 / 3600.0) * to_rad(2.0 * solar_longitude).sin()
+    let term3 = (0.23 / 3600.0) * to_rad(2.0 * lunar_longitude).sin()
+    let term4 = (0.21 / 3600.0) * to_rad(2.0 * ascending_node).sin()
+    term1 - term2 - term3 + term4
+}
+
+pub fn nutation_in_obliquity(solar_longitude: f64, lunar_longitude: f64, ascending_node: f64) -> f64 {
+    let term1 = (9.2 / 3600.0) * to_rad(ascending_node).cos()
+    let term2 = (0.57 / 3600.0) * to_rad(2.0 * solar_longitude).cos()
+    let term3 = (0.10 / 3600.0) * to_rad(2.0 * lunar_longitude).cos()
+    let term4 = (0.09 / 3600.0) * to_rad(2.0 * ascending_node).cos()
+    term1 + term2 + term3 - term4
+}
+
+pub fn altitude_of_celestial_body(latitude: f64, declination: f64, local_hour_angle: f64) -> f64 {
+    let term1 = to_rad(latitude).sin() * to_rad(declination).sin()
+    let term2 = to_rad(latitude).cos() * to_rad(declination).cos()
+        * to_rad(local_hour_angle).cos()
+    from_rad((term1 + term2).asin())
+}
+
+pub fn julian_day_for_date(d: nanoprayer.calendar.Date) -> f64 {
+    nanoprayer.calendar.day_number(d).to_f64() + 2440587.5
+}
+
+pub fn julian_century(jd: f64) -> f64 {
+    (jd - 2451545.0) / 36525.0
+}
+
+pub fn solar_coordinates(jd: f64) -> SolarCoords {
+    let jc = julian_century(jd)
+    let msl = mean_solar_longitude(jc)
+    let mll = mean_lunar_longitude(jc)
+    let asc = ascending_lunar_node_longitude(jc)
+    let apparent_long = to_rad(apparent_solar_longitude(jc, msl))
+    let sidereal = mean_sidereal_time(jc)
+    let nut_lon = nutation_in_longitude(msl, mll, asc)
+    let nut_obl = nutation_in_obliquity(msl, mll, asc)
+    let mean_obliq = mean_obliquity_of_the_ecliptic(jc)
+    let apparent_obliq = to_rad(apparent_obliquity_of_the_ecliptic(jc, mean_obliq))
+
+    let declination = from_rad((apparent_obliq.sin() * apparent_long.sin()).asin())
+    let right_ascension = unwind(from_rad(
+        (apparent_obliq.cos() * apparent_long.sin()).atan2(apparent_long.cos())
+    ))
+    let apparent_sidereal_time = sidereal
+        + ((nut_lon * 3600.0) * to_rad(mean_obliq + nut_obl).cos()) / 3600.0
+
+    SolarCoords {
+        declination
+        right_ascension
+        apparent_sidereal_time
+    }
+}
+
+pub fn interpolate(value: f64, previous_value: f64, next_value: f64, factor: f64) -> f64 {
+    let a = value - previous_value
+    let b = next_value - value
+    let c = b - a
+    value + ((factor / 2.0) * (a + b + (factor * c)))
+}
+
+pub fn interpolate_angles(value: f64, previous_value: f64, next_value: f64, factor: f64) -> f64 {
+    let a = unwind(value - previous_value)
+    let b = unwind(next_value - value)
+    let c = b - a
+    value + ((factor / 2.0) * (a + b + (factor * c)))
+}
+
+pub fn approximate_transit(longitude: f64, sidereal_time: f64, right_ascension: f64) -> f64 {
+    let raw = (right_ascension - longitude - sidereal_time) / 360.0
+    raw - (raw / 1.0).floor() * 1.0
+}
+
+pub fn corrected_transit(
+    approx: f64,
+    longitude: f64,
+    sidereal_time: f64,
+    right_ascension: f64,
+    previous_right_ascension: f64,
+    next_right_ascension: f64,
+) -> f64 {
+    let plane_angle = unwind(sidereal_time + 360.985647 * approx)
+    let interpolated = unwind(interpolate_angles(
+        right_ascension,
+        previous_right_ascension,
+        next_right_ascension,
+        approx,
+    ))
+    let angles = quadrant_shift(plane_angle + longitude - interpolated)
+    let angle_delta = angles / -360.0
+    (approx + angle_delta) * 24.0
+}
+
+pub fn corrected_hour_angle(
+    approx: f64,
+    angle: f64,
+    geo: Geo,
+    after_transit: bool,
+    sidereal_time: f64,
+    right_ascension: f64,
+    previous_right_ascension: f64,
+    next_right_ascension: f64,
+    declination: f64,
+    previous_declination: f64,
+    next_declination: f64,
+) -> f64 {
+    let term1 = to_rad(angle).sin() - (to_rad(geo.lat).sin() * to_rad(declination).sin())
+    let term2 = to_rad(geo.lat).cos() * to_rad(declination).cos()
+    let term_angle = from_rad((term1 / term2).acos())
+
+    let adjusted_approx_transit = if after_transit {
+        approx + (term_angle / 360.0)
+    } else {
+        approx - (term_angle / 360.0)
+    }
+
+    let plane_angle = unwind(sidereal_time + 360.985647 * adjusted_approx_transit)
+    let interpolated = unwind(interpolate_angles(
+        right_ascension,
+        previous_right_ascension,
+        next_right_ascension,
+        adjusted_approx_transit,
+    ))
+    let declination_angle = interpolate(
+        declination,
+        previous_declination,
+        next_declination,
+        adjusted_approx_transit,
+    )
+    let adjusted_angles = plane_angle + geo.lng - interpolated
+    let celestial_altitude = altitude_of_celestial_body(geo.lat, declination_angle, adjusted_angles)
+    let term3 = celestial_altitude - angle
+    let term4 = 360.0 * to_rad(declination_angle).cos() * to_rad(geo.lat).cos()
+        * to_rad(adjusted_angles).sin()
+    let angle_delta = term3 / term4
+    (adjusted_approx_transit + angle_delta) * 24.0
+}
+
+pub fn is_leap_year_u32(year: u32) -> bool {
+    if year % 4u32 != 0u32 { return false }
+    if year % 100u32 == 0u32 && year % 400u32 != 0u32 { return false }
+    true
+}
+
+pub fn days_since_solstice(day_of_year: u32, year: u32, latitude: f64) -> u32 {
+    let days_in_year: u32 = if is_leap_year_u32(year) { 366u32 } else { 365u32 }
+    if latitude >= 0.0 {
+        let lapsed = day_of_year + 10u32
+        if lapsed >= days_in_year { lapsed - days_in_year } else { lapsed }
+    } else {
+        let southern_offset: u32 = if is_leap_year_u32(year) { 173u32 } else { 172u32 }
+        (day_of_year + days_in_year) - southern_offset
+    }
+}
+
+fn twilight_adjustment_values(morning: bool, latitude: f64, shafaq: u8) -> (f64, f64, f64, f64) {
+    let a = latitude.abs()
+    if morning {
+        (75.0 + (28.65 / 55.0) * a, 75.0 + (19.44 / 55.0) * a,
+         75.0 + (32.74 / 55.0) * a, 75.0 + (48.10 / 55.0) * a)
+    } else if shafaq == 1u8 {
+        (62.0 + (17.40 / 55.0) * a, 62.0 - (7.160 / 55.0) * a,
+         62.0 + (5.120 / 55.0) * a, 62.0 + (19.44 / 55.0) * a)
+    } else if shafaq == 2u8 {
+        (75.0 + (25.60 / 55.0) * a, 75.0 + (7.160 / 55.0) * a,
+         75.0 + (36.84 / 55.0) * a, 75.0 + (81.84 / 55.0) * a)
+    } else {
+        (75.0 + (25.60 / 55.0) * a, 75.0 + (2.050 / 55.0) * a,
+         75.0 - (9.210 / 55.0) * a, 75.0 + (6.140 / 55.0) * a)
+    }
+}
+
+pub fn twilight_adjustment(morning: bool, latitude: f64, dyy: f64, shafaq: u8) -> f64 {
+    let (a, b, c, d) = twilight_adjustment_values(morning, latitude, shafaq)
+    if dyy >= 0.0 && dyy <= 90.0 {
+        a + (b - a) / 91.0 * dyy
+    } else if dyy > 90.0 && dyy <= 136.0 {
+        b + (c - b) / 46.0 * (dyy - 91.0)
+    } else if dyy > 136.0 && dyy <= 182.0 {
+        c + (d - c) / 46.0 * (dyy - 137.0)
+    } else if dyy > 182.0 && dyy <= 228.0 {
+        d + (c - d) / 46.0 * (dyy - 183.0)
+    } else if dyy > 228.0 && dyy <= 274.0 {
+        c + (b - c) / 46.0 * (dyy - 229.0)
+    } else {
+        b + (a - b) / 91.0 * (dyy - 275.0)
+    }
+}
+
+fn day_of_year_for(d: nanoprayer.calendar.Date) -> u32 {
+    let jan1 = nanoprayer.calendar.Date { year: d.year, month: 1u8, day: 1u8 }
+    (nanoprayer.calendar.day_number(d) - nanoprayer.calendar.day_number(jan1) + 1i64).to_u32()
+}
+
+pub fn season_adjusted_morning_twilight(latitude: f64, d: nanoprayer.calendar.Date, sunrise: i64) -> i64 {
+    let dyy = days_since_solstice(day_of_year_for(d), d.year.to_u32(), latitude).to_f64()
+    let adjustment = twilight_adjustment(true, latitude, dyy, 0u8)
+    let rounded = (adjustment * -60.0).round().to_i64()
+    sunrise + rounded
+}
+
+pub fn season_adjusted_evening_twilight(latitude: f64, d: nanoprayer.calendar.Date, sunset: i64, shafaq: u8) -> i64 {
+    let dyy = days_since_solstice(day_of_year_for(d), d.year.to_u32(), latitude).to_f64()
+    let adjustment = twilight_adjustment(false, latitude, dyy, shafaq)
+    let rounded = (adjustment * 60.0).round().to_i64()
+    sunset + rounded
+}
+
+/// Millisecond-free setting hour: convert an hour value to the nearest minute timestamp.
+pub fn setting_hour(value: f64, day0_secs: i64) -> Option<i64> {
+    if !(value >= -24.0 && value < 48.0) {
+        return .None
+    }
+    let seconds = (value * 3600.0).floor().to_i64()
+    let minutes = floor_div_i64(seconds + 30i64, 60i64)
+    .Some(day0_secs + minutes * 60i64)
+}
+
+pub fn solar_time_new(date: nanoprayer.calendar.Date, geo: Geo) -> Option<SolarTime> {
+    let day_num = nanoprayer.calendar.day_number(date)
+    let today = day_num * 86400i64
+    let prev = solar_coordinates((day_num - 1i64).to_f64() + 2440587.5)
+    let solar = solar_coordinates(day_num.to_f64() + 2440587.5)
+    let next = solar_coordinates((day_num + 1i64).to_f64() + 2440587.5)
+    let solar_altitude = -50.0 / 60.0
+    let normalized_transit = approximate_transit(geo.lng, solar.apparent_sidereal_time, solar.right_ascension)
+    let mean_noon = (12.0 - geo.lng / 15.0) / 24.0
+    let approx_transit = normalized_transit + (mean_noon - normalized_transit).round()
+    let transit_time = corrected_transit(
+        approx_transit,
+        geo.lng,
+        solar.apparent_sidereal_time,
+        solar.right_ascension,
+        prev.right_ascension,
+        next.right_ascension,
+    )
+    let sunrise_time = corrected_hour_angle(
+        approx_transit,
+        solar_altitude,
+        geo,
+        false,
+        solar.apparent_sidereal_time,
+        solar.right_ascension,
+        prev.right_ascension,
+        next.right_ascension,
+        solar.declination,
+        prev.declination,
+        next.declination,
+    )
+    let sunset_time = corrected_hour_angle(
+        approx_transit,
+        solar_altitude,
+        geo,
+        true,
+        solar.apparent_sidereal_time,
+        solar.right_ascension,
+        prev.right_ascension,
+        next.right_ascension,
+        solar.declination,
+        prev.declination,
+        next.declination,
+    )
+    let transit = setting_hour(transit_time, today)
+    let sunrise = setting_hour(sunrise_time, today)
+    let sunset = setting_hour(sunset_time, today)
+    if transit is .Some(t) && sunrise is .Some(sr) && sunset is .Some(ss) {
+        .Some(SolarTime {
+            day0_secs: today
+            geo
+            solar
+            prev_solar: prev
+            next_solar: next
+            approx_transit
+            transit: t
+            sunrise: sr
+            sunset: ss
+        })
+    } else {
+        .None
+    }
+}
+
+pub fn solar_time_for_angle(st: SolarTime, angle: f64, after_transit: bool) -> Option<i64> {
+    let hours = corrected_hour_angle(
+        st.approx_transit,
+        angle,
+        st.geo,
+        after_transit,
+        st.solar.apparent_sidereal_time,
+        st.solar.right_ascension,
+        st.prev_solar.right_ascension,
+        st.next_solar.right_ascension,
+        st.solar.declination,
+        st.prev_solar.declination,
+        st.next_solar.declination,
+    )
+    setting_hour(hours, st.day0_secs)
+}
+
+pub fn solar_time_afternoon(st: SolarTime, shadow_length: f64) -> Option<i64> {
+    let absolute_degrees = (st.geo.lat - st.solar.declination).abs()
+    let tangent = to_rad(absolute_degrees).tan()
+    let inverse = shadow_length + tangent
+    let angle = from_rad((1.0 / inverse).atan())
+    solar_time_for_angle(st, angle, true)
+}

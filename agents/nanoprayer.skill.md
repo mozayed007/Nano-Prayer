@@ -14,6 +14,7 @@ cargo run -p nano-pray-cli -- qibla --lat LAT --lng LNG
 
 ## Operating Rules
 
+- AX CLI and MCP tools read and write the Rust/Tauri configuration (`%APPDATA%\nano-pray-reminder\config\config.toml`), separate from the Native Blood Edition's `%APPDATA%\NanoPrayer\settings.conf`.
 - Use saved location by default. For reminder edits, send the requested fields only. Each prayer, including Qiyam, has its own Before and After switches and offsets.
 - Ask before changing reminders, muting reminders, or marking prayers completed.
 - If the user gives a city, search cities first and show the matched location before using it for guidance.

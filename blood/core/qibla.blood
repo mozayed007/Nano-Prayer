@@ -1,0 +1,63 @@
+/// Qibla direction and great-circle distance to the Kaaba.
+namespace nanoprayer.qibla
+
+pub const MAKKAH_LAT: f64 = 21.4225
+pub const MAKKAH_LNG: f64 = 39.8262
+const EARTH_RADIUS_KM: f64 = 6371.0
+const PI: f64 = 3.141_592_653_589_793
+
+@derive(Show)
+pub struct QiblaDirection {
+    pub degrees_from_north: f64
+    pub distance_km: f64
+    pub cardinal: str
+}
+
+pub fn calculate_qibla(latitude: f64, longitude: f64) -> f64 {
+    let lat_rad = latitude * PI / 180.0
+    let lng_rad = longitude * PI / 180.0
+    let makkah_lat_rad = MAKKAH_LAT * PI / 180.0
+    let makkah_lng_rad = MAKKAH_LNG * PI / 180.0
+    let delta_lng = makkah_lng_rad - lng_rad
+    let x = delta_lng.sin() * makkah_lat_rad.cos()
+    let y = lat_rad.cos() * makkah_lat_rad.sin()
+        - lat_rad.sin() * makkah_lat_rad.cos() * delta_lng.cos()
+    let qibla_deg = x.atan2(y) * 180.0 / PI
+    qibla_deg.rem_euclid(360.0)
+}
+
+pub fn calculate_distance(latitude: f64, longitude: f64) -> f64 {
+    let lat1_rad = latitude * PI / 180.0
+    let lat2_rad = MAKKAH_LAT * PI / 180.0
+    let delta_lat = (MAKKAH_LAT - latitude) * PI / 180.0
+    let delta_lng = (MAKKAH_LNG - longitude) * PI / 180.0
+    let a = (delta_lat / 2.0).sin().pow(2.0)
+        + lat1_rad.cos() * lat2_rad.cos() * (delta_lng / 2.0).sin().pow(2.0)
+    let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt())
+    EARTH_RADIUS_KM * c
+}
+
+pub fn degrees_to_cardinal(degrees: f64) -> str {
+    let normalized = if degrees < 0.0 {
+        degrees + 360.0
+    } else if degrees >= 360.0 {
+        degrees - 360.0
+    } else {
+        degrees
+    }
+    let directions = [
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+    ]
+    let index = (((normalized + 11.25) / 22.5).floor().to_i64() % 16i64 + 16i64) % 16i64
+    directions[index.to_u64()].clone()
+}
+
+pub fn qibla(latitude: f64, longitude: f64) -> QiblaDirection {
+    let degrees = calculate_qibla(latitude, longitude)
+    QiblaDirection {
+        degrees_from_north: degrees
+        distance_km: calculate_distance(latitude, longitude)
+        cardinal: degrees_to_cardinal(degrees)
+    }
+}

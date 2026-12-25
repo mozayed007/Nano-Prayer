@@ -2,6 +2,16 @@
 
 The public release links below identify historical downloads.
 
+## v0.1.22 prerelease
+
+- **New: Native Blood Edition for Windows x64** ships alongside the Rust/Tauri desktop app as both a per-user NSIS installer (`NanoPrayer_v0.1.22_blood_setup.exe`) and an all-in-one standalone portable executable (`NanoPrayer_v0.1.22_blood_portable.exe`) with icons, banner, and Adhan/alarm audio embedded directly in PE resources (zero external `assets/` folder). Built end to end in Blood 0.0.19 on Direct3D 12 with zero third-party runtime dependencies, unified left-rail Settings (`Auto-saved` + `Save`), connected RTL Arabic Hijri text, seamless bottom-anchored live sky, and 100 unit tests.
+- **Rust/Tauri Edition**: on-time standalone prayer alerts now remain visible for the full Adhan playback duration (with a 60-second fallback if playback fails), re-assert `HWND_TOPMOST` without stealing focus, and display reliably on the primary monitor even when the main window is focused.
+- Both editions use independent config files (`%APPDATA%\nano-pray-reminder\config\config.toml` for Rust/Tauri, `%APPDATA%\NanoPrayer\settings.conf` for Native Blood).
+
+Prepared for release (pending publication).
+
+[Release notes and checklist](PRERELEASE-0.1.22.md) · [Native Blood Edition](../blood/README.md)
+
 ## v0.1.21 prerelease
 
 - **Today** follows the active city's sky. Preview the local day with the slider or jump to a solar event while the timetable stays live.
@@ -10,7 +20,7 @@ The public release links below identify historical downloads.
 
 Published December 12, 2026 from commit `19d9ec8`. All five GitHub asset digests matched the downloaded files. The installer and portable app report version `0.1.21`. Both source archives identify the tagged commit.
 
-[Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.21) · [Windows build](https://github.com/mozayed007/Nano-Prayer/actions/runs/48969314550) · [Release notes and checks](PRERELEASE-0.1.21.md) · [Sky preview](../README.md#explore-the-sky-in-v0121)
+[Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.21) · [Windows build](https://github.com/mozayed007/Nano-Prayer/actions/runs/48969314550) · [Release notes and checks](PRERELEASE-0.1.21.md) · [Sky preview](../README.md#explore-the-sky)
 
 ## v0.1.20 prerelease
 

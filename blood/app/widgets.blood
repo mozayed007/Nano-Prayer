@@ -1,0 +1,1028 @@
+/// Shared NanoPrayer widgets: serene sidebar chrome, luminance-safe palette engine,
+/// vector icons, progress bars, styled inputs, and pure-Blood Arabic visual shaping.
+namespace nanoprayer.app.widgets
+
+const EDGE_FAN: u32 = 40u32  // 8u32 | 32u32: sharp interior spokes, AA outer perimeter
+const EDGE_ALL: u32 = 56u32  // 8u32 | 16u32 | 32u32: all edges sharp
+
+@derive(Copy)
+pub struct Palette {
+    pub dark: bool
+    pub bg: ui.Color
+    pub sidebar: ui.Color
+    pub surface: ui.Color
+    pub raised: ui.Color
+    pub border: ui.Color
+    pub divider: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub accent_strong: ui.Color
+    pub accent_soft: ui.Color
+    pub on_accent: ui.Color
+    pub gold: ui.Color
+    pub ok: ui.Color
+    pub danger: ui.Color
+    pub sky_card: ui.Color
+    pub elevation: bool = false
+    pub accent_border: ui.Color = ui.Color.from_rgb(0x314158u32, 1.0)
+    pub glass_bg: ui.Color = ui.Color.from_rgb(0x233141u32, 1.0)
+}
+
+pub fn palette(mode: nanoprayer.app.AppearanceMode) -> Palette {
+    let dark = mode != .Light
+    let default_source = ui.Color.from_rgb(0x7891dfu32, 1.0)
+    if dark {
+        let surface = ui.Color.from_rgb(0x1a2637u32, 1.0)
+        let divider = ui.Color.from_rgb(0x314158u32, 1.0)
+        let accent = ui.Color.mix_srgb(ui.Color.from_rgb(0xf4f6ffu32, 1.0), default_source, 0.38)
+        let accent_strong = ui.Color.mix_srgb(ui.Color.from_rgb(0xffffffu32, 1.0), accent, 0.84)
+        let accent_soft = ui.Color.mix_srgb(surface, default_source, 0.14)
+        let accent_border = ui.Color.mix_srgb(divider, accent, 0.34)
+        Palette {
+            dark: true
+            bg: ui.Color.from_rgb(0x121c27u32, 1.0)
+            sidebar: surface
+            surface
+            raised: ui.Color.from_rgb(0x233248u32, 1.0)
+            border: ui.Color.from_rgb(0x314158u32, 1.0)
+            divider
+            text: ui.Color.from_rgb(0xeef1f8u32, 1.0)
+            muted: ui.Color.from_rgb(0xaeb8ceu32, 1.0)
+            faint: ui.Color.from_rgb(0x7d8aa4u32, 1.0)
+            accent
+            accent_strong
+            accent_soft
+            on_accent: ui.Color.from_rgb(0x111625u32, 1.0)
+            gold: ui.Color.from_rgb(0xf3ce8au32, 1.0)
+            ok: ui.Color.from_rgb(0x78d6a8u32, 1.0)
+            danger: ui.Color.from_rgb(0xffb5a9u32, 1.0)
+            sky_card: ui.Color.from_rgb(0x132033u32, 1.0)
+            elevation: false
+            accent_border
+            glass_bg: ui.Color.from_rgb(0x233141u32, 1.0)
+        }
+    } else {
+        let surface = ui.Color.from_rgb(0xffffffu32, 1.0)
+        let divider = ui.Color.from_rgb(0xdcdee6u32, 1.0)
+        let accent = ui.Color.mix_srgb(ui.Color.from_rgb(0x111629u32, 1.0), default_source, 0.36)
+        let accent_strong = ui.Color.mix_srgb(ui.Color.from_rgb(0x000000u32, 1.0), accent, 0.84)
+        let accent_soft = ui.Color.mix_srgb(surface, default_source, 0.14)
+        let accent_border = ui.Color.mix_srgb(divider, accent, 0.34)
+        Palette {
+            dark: false
+            bg: ui.Color.from_rgb(0xf3f5fau32, 1.0)
+            sidebar: surface
+            surface
+            raised: ui.Color.from_rgb(0xebeff7u32, 1.0)
+            border: ui.Color.from_rgb(0xd9dbe3u32, 1.0)
+            divider
+            text: ui.Color.from_rgb(0x182033u32, 1.0)
+            muted: ui.Color.from_rgb(0x546078u32, 1.0)
+            faint: ui.Color.from_rgb(0x768299u32, 1.0)
+            accent
+            accent_strong
+            accent_soft
+            on_accent: ui.Color.from_rgb(0xffffffu32, 1.0)
+            gold: ui.Color.from_rgb(0x96651cu32, 1.0)
+            ok: ui.Color.from_rgb(0x1c7d57u32, 1.0)
+            danger: ui.Color.from_rgb(0x9a3025u32, 1.0)
+            sky_card: ui.Color.from_rgb(0xe8edf7u32, 1.0)
+            elevation: false
+            accent_border
+            glass_bg: ui.Color.from_rgb(0xf6f8fcu32, 1.0)
+        }
+    }
+}
+
+fn accent_hex(index: u64) -> u32 {
+    match index % 6u64 {
+        0u64 => 0x7891dfu32,
+        1u64 => 0x31a9adu32,
+        2u64 => 0xd9943du32,
+        3u64 => 0xd97b92u32,
+        4u64 => 0x9b7fe0u32,
+        _ => 0x4f9dd9u32,
+    }
+}
+
+fn hex_nibble(b: u8) -> i32 {
+    if b >= '0' && b <= '9' { (b - '0').to_i32() }
+    else if b >= 'a' && b <= 'f' { (b - 'a').to_i32() + 10i32 }
+    else if b >= 'A' && b <= 'F' { (b - 'A').to_i32() + 10i32 }
+    else { -1i32 }
+}
+
+/// Parses `#RRGGBB` (or `RRGGBB`) text into an RGB value, or returns fallback.
+pub fn parse_hex_color(text: str, fallback: u32) -> u32 {
+    let s = text.trim()
+    let start = if s.len() == 7u64 && s.byte(0u64) == '#' { 1u64 } else if s.len() == 6u64 { 0u64 } else { return fallback }
+    let v = 0u32
+    for i in 0..6u64 {
+        let n = hex_nibble(s.byte(start + i))
+        if n < 0i32 { return fallback }
+        v = (v << 4u32) | n.to_u32()
+    }
+    v
+}
+
+/// Theme palette with luminance-safe Tauri `color-mix` accent derivation.
+pub fn palette_for(s: nanoprayer.app.AppState) -> Palette {
+    let effective = match s.theme {
+        .Light => nanoprayer.app.AppearanceMode.Light
+        .Dark => nanoprayer.app.AppearanceMode.Dark
+        .System => if s.system_light { nanoprayer.app.AppearanceMode.Light } else { nanoprayer.app.AppearanceMode.Dark }
+    }
+    let base = palette(effective)
+    let source = ui.Color.from_rgb(parse_hex_color(s.accent_hex, accent_hex(s.accent_index)), 1.0)
+    let accent = if base.dark {
+        ui.Color.mix_srgb(ui.Color.from_rgb(0xf4f6ffu32, 1.0), source, 0.38)
+    } else {
+        ui.Color.mix_srgb(ui.Color.from_rgb(0x111629u32, 1.0), source, 0.36)
+    }
+    let accent_strong = if base.dark {
+        ui.Color.mix_srgb(ui.Color.from_rgb(0xffffffu32, 1.0), accent, 0.84)
+    } else {
+        ui.Color.mix_srgb(ui.Color.from_rgb(0x000000u32, 1.0), accent, 0.84)
+    }
+    let accent_soft = ui.Color.mix_srgb(base.surface, source, 0.14)
+    let accent_border = ui.Color.mix_srgb(base.divider, accent, 0.34)
+    let on_accent = if base.dark {
+        ui.Color.from_rgb(0x111625u32, 1.0)
+    } else {
+        ui.Color.from_rgb(0xffffffu32, 1.0)
+    }
+    Palette {
+        accent
+        accent_strong
+        accent_soft
+        accent_border
+        on_accent
+        elevation: s.elevation
+        ..base
+    }
+}
+
+fn line(mut c: ui.canvas.Ctx, ax: f32, ay: f32, bx: f32, by: f32, ink: ui.Color) {
+    c.line(
+        ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(bx, by),
+        ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND },
+    )
+}
+
+fn arc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, ink: ui.Color) {
+    c.arc(
+        ui.canvas.Pt.new(cx, cy), r, a0, a1,
+        ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND },
+    )
+}
+
+fn dot(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let n = 12i64
+    for i in 0i64..n {
+        let a0 = i.to_f64() * 6.283_185_307_179_586 / n.to_f64()
+        let a1 = (i + 1i64).to_f64() * 6.283_185_307_179_586 / n.to_f64()
+        let x0 = cx + r * a0.cos().to_f32()
+        let y0 = cy + r * a0.sin().to_f32()
+        let x1 = cx + r * a1.cos().to_f32()
+        let y1 = cy + r * a1.sin().to_f32()
+        c.tri_solid(ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ink, EDGE_FAN)
+    }
+}
+
+fn filled_disc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, ink: ui.Color) {
+    let n = 18i64
+    for i in 0i64..n {
+        let a0 = i.to_f64() * 6.283_185_307_179_586 / n.to_f64()
+        let a1 = (i + 1i64).to_f64() * 6.283_185_307_179_586 / n.to_f64()
+        let x0 = cx + r * a0.cos().to_f32()
+        let y0 = cy + r * a0.sin().to_f32()
+        let x1 = cx + r * a1.cos().to_f32()
+        let y1 = cy + r * a1.sin().to_f32()
+        c.tri_solid(ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ink, EDGE_FAN)
+    }
+}
+
+pub fn brand_mark(mut c: ui.canvas.Ctx, pal: Palette) {
+    let cx = c.bounds.w * 0.5
+    let cy = c.bounds.h * 0.5
+    let r = c.bounds.w * 0.5
+    // Deep tile disc + thin accent rim.
+    filled_disc(mut c, cx, cy, r * 0.96, pal.accent_soft)
+    c.arc(
+        ui.canvas.Pt.new(cx, cy), r * 0.92, 0.0, 6.283_185,
+        ui.canvas.StrokeStyle { width: 1.0, ink: pal.accent.with_alpha(0.65), caps: ui.CAP_ROUND },
+    )
+    // Eight-point geometric rosette (two overlaid squares) in warm gold.
+    let star_ink = ui.Color.srgb(243u8, 206u8, 138u8, 0.42)
+    let st = ui.canvas.StrokeStyle { width: 1.05, ink: star_ink, caps: ui.CAP_ROUND }
+    let s = r * 0.64
+    c.arc(ui.canvas.Pt.new(cx, cy), s, 0.0, 6.283_185, st)
+    let s2 = r * 0.56
+    let a: f32 = 0.785_398_163_397_448_3
+    let corners: [ui.canvas.Pt; 4] = [
+        .new(cx + s2 * a.cos(), cy + s2 * a.sin()),
+        .new(cx - s2 * a.sin(), cy + s2 * a.cos()),
+        .new(cx - s2 * a.cos(), cy - s2 * a.sin()),
+        .new(cx + s2 * a.sin(), cy - s2 * a.cos()),
+    ]
+    for i in 0u64..4u64 {
+        let j = (i + 1u64) % 4u64
+        c.line(corners[i], corners[j], st)
+    }
+    // Gold crescent carved from the tile disc.
+    let cr = r * 0.40
+    filled_disc(mut c, cx - r * 0.05, cy, cr, pal.gold)
+    filled_disc(mut c, cx + r * 0.14, cy - r * 0.04, cr * 0.86, pal.accent_soft)
+    // Small four-point star beside the crescent.
+    let sx = cx + r * 0.34
+    let sy = cy - r * 0.34
+    let sr = r * 0.15
+    filled_disc(mut c, sx, sy, sr * 0.55, pal.gold)
+}
+
+pub fn nav_icon(mut v: ui.View<nanoprayer.app.Msg>, page: nanoprayer.app.Page, ink: ui.Color) {
+    v.canvas("nav-icon", ui.Size { w: 18.0, h: 18.0 }) { mut c, _ =>
+        match page {
+            .Today => {
+                arc(mut c, 9.0, 9.0, 6.4, 0.0, 6.283_185, ink)
+                line(mut c, 9.0, 5.2, 9.0, 9.0, ink)
+                line(mut c, 9.0, 9.0, 12.0, 10.8, ink)
+            }
+            .Calendar => {
+                line(mut c, 4.0, 5.0, 14.0, 5.0, ink)
+                line(mut c, 4.0, 5.0, 4.0, 14.5, ink)
+                line(mut c, 14.0, 5.0, 14.0, 14.5, ink)
+                line(mut c, 4.0, 14.5, 14.0, 14.5, ink)
+                line(mut c, 6.0, 2.8, 6.0, 5.6, ink)
+                line(mut c, 12.0, 2.8, 12.0, 5.6, ink)
+                line(mut c, 4.2, 8.6, 13.8, 8.6, ink)
+                dot(mut c, 7.0, 11.4, 1.15, ink)
+                dot(mut c, 11.0, 11.4, 1.15, ink)
+            }
+            .Agenda => {
+                line(mut c, 5.0, 4.0, 14.0, 4.0, ink)
+                line(mut c, 5.0, 4.0, 5.0, 15.0, ink)
+                line(mut c, 5.0, 15.0, 14.0, 15.0, ink)
+                line(mut c, 14.0, 4.0, 14.0, 15.0, ink)
+                line(mut c, 8.0, 8.0, 12.0, 8.0, ink)
+                line(mut c, 8.0, 11.2, 12.0, 11.2, ink)
+            }
+            .Statistics => {
+                line(mut c, 4.5, 14.6, 14.0, 14.6, ink)
+                line(mut c, 5.5, 14.0, 5.5, 10.0, ink)
+                line(mut c, 9.0, 14.0, 9.0, 6.0, ink)
+                line(mut c, 12.5, 14.0, 12.5, 8.2, ink)
+            }
+            .Settings => {
+                line(mut c, 3.2, 6.0, 14.8, 6.0, ink)
+                dot(mut c, 7.0, 6.0, 2.0, ink)
+                line(mut c, 3.2, 12.0, 14.8, 12.0, ink)
+                dot(mut c, 11.5, 12.0, 2.0, ink)
+            }
+            .About => {
+                arc(mut c, 9.0, 9.0, 6.4, 0.0, 6.283_185, ink)
+                line(mut c, 9.0, 8.0, 9.0, 12.6, ink)
+                dot(mut c, 9.0, 5.6, 1.1, ink)
+            }
+        }
+    }
+}
+
+pub fn theme_glyph(mut v: ui.View<nanoprayer.app.Msg>, dark: bool, ink: ui.Color) {
+    v.canvas("theme-glyph", ui.Size { w: 16.0, h: 16.0 }) { mut c, _ =>
+        if dark {
+            c.arc(ui.canvas.Pt.new(8.0, 8.0), 3.2, 0.0, 6.283_185, ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND })
+            for i in 0i64..8 {
+                let a = i.to_f64() * 6.283_185_307_179_586 / 8.0
+                let x0 = 8.0 + 5.4 * a.cos().to_f32()
+                let y0 = 8.0 + 5.4 * a.sin().to_f32()
+                let x1 = 8.0 + 7.1 * a.cos().to_f32()
+                let y1 = 8.0 + 7.1 * a.sin().to_f32()
+                c.line(
+                    ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1),
+                    ui.canvas.StrokeStyle { width: 1.3, ink, caps: ui.CAP_ROUND },
+                )
+            }
+        } else {
+            c.arc(ui.canvas.Pt.new(8.0, 8.2), 5.1, 0.7, 5.1, ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
+            filled_disc(mut c, 12.0, 4.4, 1.4, ink)
+        }
+    }
+}
+
+/// 3-state vector theme icon matching Tauri's sidebar chrome: monitor (System),
+/// sun (Light), and crescent moon (Dark).
+pub fn theme_mode_icon(mut v: ui.View<nanoprayer.app.Msg>, mode: nanoprayer.app.AppearanceMode, ink: ui.Color) {
+    v.canvas("theme-mode-icon", ui.Size { w: 18.0, h: 18.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+        match mode {
+            .System => {
+                // Monitor bezel: M4 4h16v11H4Z scaled 18/24 = 0.75
+                c.line(ui.canvas.Pt.new(3.0, 3.2), ui.canvas.Pt.new(15.0, 3.2), st)
+                c.line(ui.canvas.Pt.new(15.0, 3.2), ui.canvas.Pt.new(15.0, 11.4), st)
+                c.line(ui.canvas.Pt.new(15.0, 11.4), ui.canvas.Pt.new(3.0, 11.4), st)
+                c.line(ui.canvas.Pt.new(3.0, 11.4), ui.canvas.Pt.new(3.0, 3.2), st)
+                // Stand + base
+                c.line(ui.canvas.Pt.new(9.0, 11.4), ui.canvas.Pt.new(9.0, 14.4), st)
+                c.line(ui.canvas.Pt.new(6.6, 14.4), ui.canvas.Pt.new(11.4, 14.4), st)
+            }
+            .Light => {
+                c.arc(ui.canvas.Pt.new(9.0, 9.0), 3.1, 0.0, 6.283_185, st)
+                let ray_st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+                for i in 0i64..8 {
+                    let a = i.to_f64() * 6.283_185_307_179_586 / 8.0
+                    let x0 = 9.0 + 5.3 * a.cos().to_f32()
+                    let y0 = 9.0 + 5.3 * a.sin().to_f32()
+                    let x1 = 9.0 + 7.0 * a.cos().to_f32()
+                    let y1 = 9.0 + 7.0 * a.sin().to_f32()
+                    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ray_st)
+                }
+            }
+            .Dark => {
+                // Clean crescent arc + subtle inner arc
+                c.arc(ui.canvas.Pt.new(9.2, 9.0), 5.6, 0.65, 4.95, st)
+                c.arc(ui.canvas.Pt.new(12.2, 6.6), 4.4, 1.35, 3.55, st)
+            }
+        }
+    }
+}
+
+/// Crisp vector right chevron `>` stroke.
+pub fn chevron_right(mut v: ui.View<nanoprayer.app.Msg>, id: str, color: ui.Color) {
+    v.canvas(id, ui.Size { w: 12.0, h: 12.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(4.2, 2.5), ui.canvas.Pt.new(7.8, 6.0), st)
+        c.line(ui.canvas.Pt.new(7.8, 6.0), ui.canvas.Pt.new(4.2, 9.5), st)
+    }
+}
+
+/// Clean 14pt vector moon-phase disc/crescent replacing monochrome emoji glyphs.
+/// `fraction` is illumination in `[0.0, 1.0]`.
+pub fn moon_phase_icon(mut v: ui.View<nanoprayer.app.Msg>, id: str, fraction: f64, color: ui.Color) {
+    let f = if fraction < 0.0 { 0.0 } else if fraction > 1.0 { 1.0 } else { fraction }
+    v.canvas(id, ui.Size { w: 14.0, h: 14.0 }) { mut c, _ =>
+        let cx: f32 = 7.0
+        let cy: f32 = 7.0
+        let r: f32 = 5.4
+        // Subtle outer ring so even new/crescent phases read cleanly.
+        c.arc(
+            ui.canvas.Pt.new(cx, cy), r, 0.0, 6.283_185,
+            ui.canvas.StrokeStyle { width: 1.1, ink: color.with_alpha(0.50), caps: ui.CAP_ROUND },
+        )
+        if f > 0.02 {
+            // Horizontal slice triangulation from lit right limb to terminator curve.
+            let slices = 12i64
+            let term_scale = (1.0 - 2.0 * f).to_f32()  // +1 at new, 0 at half, -1 at full
+            for i in 0i64..slices {
+                let t0 = -1.0 + 2.0 * i.to_f64() / slices.to_f64()
+                let t1 = -1.0 + 2.0 * (i + 1i64).to_f64() / slices.to_f64()
+                let y0 = cy + r * t0.to_f32()
+                let y1 = cy + r * t1.to_f32()
+                let hw0 = r * (1.0 - t0 * t0).max(0.0).sqrt().to_f32()
+                let hw1 = r * (1.0 - t1 * t1).max(0.0).sqrt().to_f32()
+                let rx0 = cx + hw0
+                let rx1 = cx + hw1
+                let lx0 = cx + hw0 * term_scale
+                let lx1 = cx + hw1 * term_scale
+                let p00 = ui.canvas.Pt.new(lx0, y0)
+                let p10 = ui.canvas.Pt.new(rx0, y0)
+                let p11 = ui.canvas.Pt.new(rx1, y1)
+                let p01 = ui.canvas.Pt.new(lx1, y1)
+                // Keep outer limbs AA'd while interior horizontal/diagonal edges are sharp.
+                c.tri_solid(p00, p10, p11, color, 8u32 | 32u32)
+                c.tri_solid(p00, p11, p01, color, 8u32 | 16u32)
+            }
+        }
+    }
+}
+
+/// Centered vector crescent for Qiyam and night badges.
+pub fn crescent_icon(mut v: ui.View<nanoprayer.app.Msg>, id: str, size: f32, color: ui.Color) {
+    let s = if size > 4.0 { size } else { 14.0 }
+    v.canvas(id, ui.Size { w: s, h: s }) { mut c, _ =>
+        let cx = s * 0.5
+        let cy = s * 0.5
+        let r = s * 0.36
+        // Filled crescent lune via 12 horizontal slices (approx 28% crescent width).
+        let slices = 12i64
+        for i in 0i64..slices {
+            let t0 = -1.0 + 2.0 * i.to_f64() / slices.to_f64()
+            let t1 = -1.0 + 2.0 * (i + 1i64).to_f64() / slices.to_f64()
+            let y0 = cy + r * t0.to_f32()
+            let y1 = cy + r * t1.to_f32()
+            let hw0 = r * (1.0 - t0 * t0).max(0.0).sqrt().to_f32()
+            let hw1 = r * (1.0 - t1 * t1).max(0.0).sqrt().to_f32()
+            let lx0 = cx - hw0
+            let lx1 = cx - hw1
+            let ix0 = cx - hw0 * 0.34
+            let ix1 = cx - hw1 * 0.34
+            let p00 = ui.canvas.Pt.new(lx0, y0)
+            let p10 = ui.canvas.Pt.new(ix0, y0)
+            let p11 = ui.canvas.Pt.new(ix1, y1)
+            let p01 = ui.canvas.Pt.new(lx1, y1)
+            c.tri_solid(p00, p10, p11, color, 8u32 | 32u32)
+            c.tri_solid(p00, p11, p01, color, 8u32 | 16u32)
+        }
+        // Small companion star dot.
+        dot(mut c, cx + r * 0.58, cy - r * 0.38, r * 0.19, color)
+    }
+}
+
+pub fn prayer_ink(p: nanoprayer.prayer.Prayer, pal: Palette, active: bool) -> ui.Color {
+    let _ = p
+    if active { pal.accent } else { pal.muted }
+}
+
+/// Clean stroke crescent + small 4-point star icon for Qiyam matching the 6 prayer icons.
+pub fn qiyam_icon(mut v: ui.View<nanoprayer.app.Msg>, key: str, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: 20.0, h: 20.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+        // Crescent (outer + inner arc)
+        c.arc(ui.canvas.Pt.new(9.5, 11.0), 5.6, 0.52, 4.78, st)
+        c.arc(ui.canvas.Pt.new(12.2, 8.8), 4.2, 1.38, 3.68, st)
+        // Small crisp star (+) at upper-right
+        let star_st = ui.canvas.StrokeStyle { width: 1.35, ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(14.5, 3.2), ui.canvas.Pt.new(14.5, 7.2), star_st)
+        c.line(ui.canvas.Pt.new(12.5, 5.2), ui.canvas.Pt.new(16.5, 5.2), star_st)
+    }
+}
+
+pub fn prayer_icon(mut v: ui.View<nanoprayer.app.Msg>, key: str, p: nanoprayer.prayer.Prayer, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: 20.0, h: 20.0 }) { mut c, _ =>
+        match p {
+            .Fajr => {
+                // Clean Lucide-style horizon dawn/sunrise rays (matches +page.svelte:74)
+                line(mut c, 2.5, 14.2, 17.5, 14.2, ink)
+                line(mut c, 5.2, 17.2, 14.8, 17.2, ink)
+                arc(mut c, 10.0, 12.2, 4.1, 3.141_59, 6.283_18, ink)
+                line(mut c, 10.0, 2.5, 10.0, 5.2, ink)
+                line(mut c, 3.2, 6.2, 5.0, 8.0, ink)
+                line(mut c, 16.8, 6.2, 15.0, 8.0, ink)
+            }
+            .Sunrise => {
+                line(mut c, 2.5, 14.5, 17.5, 14.5, ink)
+                arc(mut c, 10.0, 13.0, 4.4, 3.141_59, 6.283_18, ink)
+                line(mut c, 10.0, 4.0, 10.0, 6.6, ink)
+                line(mut c, 5.4, 6.6, 6.8, 8.0, ink)
+                line(mut c, 14.6, 6.6, 13.2, 8.0, ink)
+            }
+            .Dhuhr => {
+                arc(mut c, 10.0, 10.0, 3.2, 0.0, 6.283_185, ink)
+                for i in 0i64..8 {
+                    let a = i.to_f64() * 6.283_185 / 8.0
+                    let x0 = 10.0 + 5.3 * a.cos().to_f32()
+                    let y0 = 10.0 + 5.3 * a.sin().to_f32()
+                    let x1 = 10.0 + 6.8 * a.cos().to_f32()
+                    let y1 = 10.0 + 6.8 * a.sin().to_f32()
+                    line(mut c, x0, y0, x1, y1, ink)
+                }
+            }
+            .Asr => {
+                line(mut c, 2.5, 14.8, 17.5, 14.8, ink)
+                arc(mut c, 9.0, 13.5, 4.5, 3.141_59, 5.6, ink)
+                line(mut c, 6.0, 6.2, 8.0, 8.0, ink)
+                line(mut c, 10.5, 4.0, 10.5, 6.0, ink)
+            }
+            .Maghrib => {
+                line(mut c, 2.5, 14.8, 17.5, 14.8, ink)
+                arc(mut c, 10.0, 13.6, 4.4, 3.141_59, 6.283_185, ink)
+                line(mut c, 10.0, 4.6, 10.0, 7.3, ink)
+                line(mut c, 7.0, 6.3, 10.0, 9.4, ink)
+                line(mut c, 13.0, 6.3, 10.0, 9.4, ink)
+            }
+            .Isha => {
+                arc(mut c, 10.6, 10.4, 5.3, 0.65, 5.0, ink)
+                dot(mut c, 6.4, 6.0, 1.25, ink)
+            }
+        }
+    }
+}
+
+pub fn divider(mut v: ui.View<nanoprayer.app.Msg>, key: str, pal: Palette) {
+    let st = v.style(ui.Style { bg: .Some(pal.divider) })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st }, |mut v| { v.decorative() })
+}
+
+/// Primary card/surface style with Apple-continuous `.Squircle` corners and
+/// Tauri-matched elevation shadow (`24pt` blur, `8pt` dy, `0.18` dark / `0.08` light).
+pub fn surface_style(pal: Palette, radius: f32) -> ui.Style {
+    ui.Style {
+        bg: .Some(pal.surface)
+        radius
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        shadow_blur: if pal.elevation { 24.0 } else { 0.0 }
+        shadow_dy: if pal.elevation { 8.0 } else { 0.0 }
+        shadow_alpha: if pal.elevation { if pal.dark { 0.18 } else { 0.08 } } else { 0.0 }
+    }
+}
+
+pub fn card_pad(v: ui.View<nanoprayer.app.Msg>, pal: Palette, pad: f32) -> ui.StyleId {
+    let base = surface_style(pal, 16.0)
+    v.style(ui.Style { pad: ui.Insets.all(pad), ..base })
+}
+
+/// Visible styled input field with crisp border, rounded corners, padding, and
+/// red danger border when `invalid` is true.
+pub fn styled_field_style(pal: Palette, invalid: bool) -> ui.Style {
+    ui.Style {
+        bg: .Some(pal.raised)
+        border_w: 1.0
+        border: .Some(if invalid { pal.danger } else { pal.border })
+        hover_border: .Some(if invalid { pal.danger } else { pal.accent_border })
+        radius: 10.0
+        corners: .Squircle
+        pad: ui.Insets.xy(11.0, 8.0)
+        color: .Some(pal.text)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    }
+}
+
+/// True fill-inside-rounded-track progress bar using `clip_children: true`.
+pub fn progress_track(mut v: ui.View<nanoprayer.app.Msg>, id: str, pct: f32, fill: ui.Color, pal: Palette, height: f32) {
+    let h = if height > 2.0 { height } else { 6.0 }
+    let p = if pct < 0.0 { 0.0 } else if pct > 1.0 { 1.0 } else { pct }
+    let track_st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        corners: .Capsule
+        clip_children: true
+    })
+    let fill_st = v.style(ui.Style {
+        bg: .Some(fill)
+        corners: .Capsule
+    })
+    if p <= 0.001 {
+        v.row(id, ui.Box { w: .Fill, h: .Fixed { pt: h }, style: track_st }, |mut v| { v.decorative() })
+    } else if p >= 0.999 {
+        v.row(id, ui.Box { w: .Fill, h: .Fixed { pt: h }, style: track_st }, |mut v| {
+            v.decorative()
+            v.col("fill", ui.Box { w: .Fill, h: .Fill, style: fill_st }, |mut _v| {})
+        })
+    } else {
+        let tracks: [ui.GridTrack; 2] = [ui.GridTrack.Fr { n: p }, ui.GridTrack.Fr { n: 1.0 - p }]
+        v.grid(id, ui.Box { w: .Fill, h: .Fixed { pt: h }, style: track_st }, tracks, |mut v| {
+            v.decorative()
+            v.col("fill", ui.Box { w: .Fill, h: .Fill, style: fill_st }, |mut _v| {})
+            v.col("rest", ui.Box { w: .Fill, h: .Fill }, |mut _v| {})
+        })
+    }
+}
+
+pub fn pulse_dot(mut v: ui.View<nanoprayer.app.Msg>, key: str, pal: Palette) {
+    let st = v.style(ui.Style { bg: .Some(pal.ok), corners: .Circle })
+    v.col(key, ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: st }, |mut v| { v.decorative() })
+}
+
+fn nav_text(lang: str, key: str, english: str) -> str {
+    let value = nanoprayer.app.i18n.tr(lang, key)
+    if value == "" || value == key { english.clone() } else { value }
+}
+
+fn theme_mode_label(lang: str, mode: nanoprayer.app.AppearanceMode) -> str {
+    match mode {
+        .System => nav_text(lang, "system", "System"),
+        .Light => nav_text(lang, "light", "Light"),
+        .Dark => nav_text(lang, "dark", "Dark"),
+    }
+}
+
+fn mute_speaker_icon(mut v: ui.View<nanoprayer.app.Msg>, ink: ui.Color) {
+    v.canvas("mute-icon", ui.Size { w: 14.0, h: 14.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+        // Speaker cone
+        c.line(ui.canvas.Pt.new(2.5, 5.4), ui.canvas.Pt.new(4.8, 5.4), st)
+        c.line(ui.canvas.Pt.new(4.8, 5.4), ui.canvas.Pt.new(7.5, 3.2), st)
+        c.line(ui.canvas.Pt.new(7.5, 3.2), ui.canvas.Pt.new(7.5, 10.8), st)
+        c.line(ui.canvas.Pt.new(7.5, 10.8), ui.canvas.Pt.new(4.8, 8.6), st)
+        c.line(ui.canvas.Pt.new(4.8, 8.6), ui.canvas.Pt.new(2.5, 8.6), st)
+        c.line(ui.canvas.Pt.new(2.5, 8.6), ui.canvas.Pt.new(2.5, 5.4), st)
+        // Mute cross
+        c.line(ui.canvas.Pt.new(9.6, 5.2), ui.canvas.Pt.new(12.2, 8.8), st)
+        c.line(ui.canvas.Pt.new(12.2, 5.2), ui.canvas.Pt.new(9.6, 8.8), st)
+    }
+}
+
+/// Serene Tauri-matched sidebar chrome with `pal.surface` background and `1px`
+/// right `pal.divider` border.
+pub fn sidebar(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: Palette) {
+    let side_pad = ui.Insets { left: 12.0, top: 18.0, right: 12.0, bottom: 14.0 }
+    let body_st = if s.gradient {
+        let gs = ui.Color.from_rgb(parse_hex_color(s.gradient_start, 0x7891dfu32), 1.0)
+        let ge = ui.Color.from_rgb(parse_hex_color(s.gradient_end, 0xa674c9u32), 1.0)
+        v.style(ui.Style {
+            gradient: .Some(ui.Gradient {
+                from: ui.Color.mix_srgb(pal.surface, gs, 0.14)
+                to: ui.Color.mix_srgb(pal.surface, ge, 0.08)
+                vertical: true
+            })
+            pad: side_pad
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(pal.surface)
+            pad: side_pad
+        })
+    }
+    let rail_div_st = v.style(ui.Style { bg: .Some(pal.divider) })
+
+    v.row("sidebar-shell", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill }) { mut v =>
+        v.col("sidebar", ui.Box { w: .Fill, h: .Fill, gap: 18.0, style: body_st }) { mut v =>
+            // Brand header (sleek 28x28 rounded squircle icon + bold NanoPrayer)
+            let brand_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0) })
+            v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: brand_st }, |mut v| {
+                v.on_click(nanoprayer.app.Msg.Go { page: .Today })
+                let icon_wrap_st = v.style(ui.Style {
+                    radius: 7.5
+                    corners: .Squircle
+                    clip_children: true
+                })
+                v.row("logo-frame", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: icon_wrap_st }, |mut v| {
+                    if !ui.ImageId.is_none(s.logo_img) {
+                        v.image("logo", ui.Size { w: 28.0, h: 28.0 }, s.logo_img)
+                    } else {
+                        v.canvas("mark", ui.Size { w: 28.0, h: 28.0 }) { mut c, _ => brand_mark(mut c, pal) }
+                    }
+                })
+                v.text("name", "NanoPrayer", v.style(ui.Style {
+                    font: ui.Font.sized(17.0, ui.FACE_BOLD)
+                    color: .Some(pal.text)
+                }))
+            })
+
+            // Navigation (6 links with visual spacing before Settings/About)
+            v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                let pages: [nanoprayer.app.Page; 6] = [.Today, .Calendar, .Agenda, .Statistics, .Settings, .About]
+                let labels: [str; 6] = [
+                    nav_text(s.language, "today", "Today"),
+                    nav_text(s.language, "calendar", "Calendar"),
+                    nav_text(s.language, "agenda", "Agenda"),
+                    nav_text(s.language, "stats", "Stats"),
+                    nav_text(s.language, "settings", "Settings"),
+                    nav_text(s.language, "about", "About"),
+                ]
+                for i in 0..6u64 {
+                    if i == 4u64 {
+                        v.col("nav-gap", ui.Box { w: .Fill, h: .Fixed { pt: 12.0 } }, |mut v| { v.decorative() })
+                    }
+                    let p = pages[i]
+                    let active = s.page == p
+                    let st = v.style(ui.Style {
+                        bg: if active { .Some(pal.accent_soft) } else { .None }
+                        hover_bg: if active { .None } else { .Some(pal.raised) }
+                        radius: 10.0
+                        corners: .Squircle
+                        pad: ui.Insets.xy(11.0, 0.0)
+                    })
+                    v.row(nanoprayer.app.Page.key(p), ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 11.0, align: .Center, style: st }) { mut v =>
+                        v.on_click(nanoprayer.app.Msg.Go { page: p })
+                        nav_icon(mut v, p, if active { pal.accent } else { pal.muted })
+                        v.text("label", labels[i].clone(), v.style(ui.Style {
+                            font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                            color: .Some(if active { pal.accent } else { pal.muted })
+                            text_trim: ui.TextTrim.Cap
+                        }))
+                    }
+                }
+            })
+
+            v.space()
+
+            // Footer: compact muted badge (only when muted) + clean bordered Theme cycle button
+            v.col("side-foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                if s.muted {
+                    let mute_st = v.style(ui.Style {
+                        bg: .Some(pal.raised)
+                        hover_bg: .Some(pal.accent_soft)
+                        border_w: 1.0
+                        border: .Some(pal.danger.with_alpha(0.45))
+                        radius: 9.0
+                        corners: .Squircle
+                        pad: ui.Insets.xy(10.0, 6.0)
+                    })
+                    v.row("muted-badge", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: mute_st }, |mut v| {
+                        v.on_click(nanoprayer.app.Msg.ToggleMute)
+                        mute_speaker_icon(mut v, pal.danger)
+                        v.text("t", nav_text(s.language, "muted", "Muted"), v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                            color: .Some(pal.danger)
+                            text_trim: ui.TextTrim.Cap
+                        }))
+                    })
+                }
+
+                let theme_st = v.style(ui.Style {
+                    bg: .None
+                    hover_bg: .Some(pal.raised)
+                    border_w: 1.0
+                    border: .Some(pal.divider)
+                    radius: 10.0
+                    corners: .Squircle
+                    pad: ui.Insets.xy(11.0, 0.0)
+                })
+                let theme_text = "${nav_text(s.language, "theme", "Theme")} · ${theme_mode_label(s.language, s.theme)}"
+                v.row("theme-toggle", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 10.0, align: .Center, style: theme_st }, |mut v| {
+                    v.on_click(nanoprayer.app.Msg.ToggleTheme)
+                    theme_mode_icon(mut v, s.theme, pal.muted)
+                    v.text("t", theme_text, v.style(ui.Style {
+                        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                        color: .Some(pal.muted)
+                        text_trim: ui.TextTrim.Cap
+                    }))
+                })
+            })
+        }
+
+        // Crisp 1px right hairline border
+        v.col("sidebar-border", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rail_div_st }, |mut v| { v.decorative() })
+    }
+}
+
+pub fn nanoprayer.app.Page.key(p: nanoprayer.app.Page) -> str {
+    match p {
+        .Today => "nav-today", .Calendar => "nav-calendar", .Agenda => "nav-agenda",
+        .Statistics => "nav-statistics", .Settings => "nav-settings", .About => "nav-about",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Blood Arabic Presentation Forms-B contextual shaper + visual RTL order
+// for DirectWrite LTR-only rendering (`text_win.c`).
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct ArabicForms {
+    isolated: u32
+    final_f: u32
+    initial: u32
+    medial: u32
+    dual: bool
+}
+
+fn arabic_forms(cp: u32) -> Option<ArabicForms> {
+    match cp {
+        0x0621u32 => .Some(ArabicForms { isolated: 0xFE80u32, final_f: 0xFE80u32, initial: 0u32, medial: 0u32, dual: false }), // ء
+        0x0622u32 => .Some(ArabicForms { isolated: 0xFE81u32, final_f: 0xFE82u32, initial: 0u32, medial: 0u32, dual: false }), // آ
+        0x0623u32 => .Some(ArabicForms { isolated: 0xFE83u32, final_f: 0xFE84u32, initial: 0u32, medial: 0u32, dual: false }), // أ
+        0x0624u32 => .Some(ArabicForms { isolated: 0xFE85u32, final_f: 0xFE86u32, initial: 0u32, medial: 0u32, dual: false }), // ؤ
+        0x0625u32 => .Some(ArabicForms { isolated: 0xFE87u32, final_f: 0xFE88u32, initial: 0u32, medial: 0u32, dual: false }), // إ
+        0x0626u32 => .Some(ArabicForms { isolated: 0xFE89u32, final_f: 0xFE8Au32, initial: 0xFE8Bu32, medial: 0xFE8Cu32, dual: true }), // ئ
+        0x0627u32 => .Some(ArabicForms { isolated: 0xFE8Du32, final_f: 0xFE8Eu32, initial: 0u32, medial: 0u32, dual: false }), // ا
+        0x0628u32 => .Some(ArabicForms { isolated: 0xFE8Fu32, final_f: 0xFE90u32, initial: 0xFE91u32, medial: 0xFE92u32, dual: true }), // ب
+        0x0629u32 => .Some(ArabicForms { isolated: 0xFE93u32, final_f: 0xFE94u32, initial: 0u32, medial: 0u32, dual: false }), // ة
+        0x062Au32 => .Some(ArabicForms { isolated: 0xFE95u32, final_f: 0xFE96u32, initial: 0xFE97u32, medial: 0xFE98u32, dual: true }), // ت
+        0x062Bu32 => .Some(ArabicForms { isolated: 0xFE99u32, final_f: 0xFE9Au32, initial: 0xFE9Bu32, medial: 0xFE9Cu32, dual: true }), // ث
+        0x062Cu32 => .Some(ArabicForms { isolated: 0xFE9Du32, final_f: 0xFE9Eu32, initial: 0xFE9Fu32, medial: 0xFEA0u32, dual: true }), // ج
+        0x062Du32 => .Some(ArabicForms { isolated: 0xFEA1u32, final_f: 0xFEA2u32, initial: 0xFEA3u32, medial: 0xFEA4u32, dual: true }), // ح
+        0x062Eu32 => .Some(ArabicForms { isolated: 0xFEA5u32, final_f: 0xFEA6u32, initial: 0xFEA7u32, medial: 0xFEA8u32, dual: true }), // خ
+        0x062Fu32 => .Some(ArabicForms { isolated: 0xFEA9u32, final_f: 0xFEAAu32, initial: 0u32, medial: 0u32, dual: false }), // د
+        0x0630u32 => .Some(ArabicForms { isolated: 0xFEABu32, final_f: 0xFEACu32, initial: 0u32, medial: 0u32, dual: false }), // ذ
+        0x0631u32 => .Some(ArabicForms { isolated: 0xFEADu32, final_f: 0xFEAEu32, initial: 0u32, medial: 0u32, dual: false }), // ر
+        0x0632u32 => .Some(ArabicForms { isolated: 0xFEAFu32, final_f: 0xFEB0u32, initial: 0u32, medial: 0u32, dual: false }), // ز
+        0x0633u32 => .Some(ArabicForms { isolated: 0xFEB1u32, final_f: 0xFEB2u32, initial: 0xFEB3u32, medial: 0xFEB4u32, dual: true }), // س
+        0x0634u32 => .Some(ArabicForms { isolated: 0xFEB5u32, final_f: 0xFEB6u32, initial: 0xFEB7u32, medial: 0xFEB8u32, dual: true }), // ش
+        0x0635u32 => .Some(ArabicForms { isolated: 0xFEB9u32, final_f: 0xFEBAu32, initial: 0xFEBBu32, medial: 0xFEBCu32, dual: true }), // ص
+        0x0636u32 => .Some(ArabicForms { isolated: 0xFEBDu32, final_f: 0xFEBEu32, initial: 0xFEBFu32, medial: 0xFEC0u32, dual: true }), // ض
+        0x0637u32 => .Some(ArabicForms { isolated: 0xFEC1u32, final_f: 0xFEC2u32, initial: 0xFEC3u32, medial: 0xFEC4u32, dual: true }), // ط
+        0x0638u32 => .Some(ArabicForms { isolated: 0xFEC5u32, final_f: 0xFEC6u32, initial: 0xFEC7u32, medial: 0xFEC8u32, dual: true }), // ظ
+        0x0639u32 => .Some(ArabicForms { isolated: 0xFEC9u32, final_f: 0xFECAu32, initial: 0xFECBu32, medial: 0xFECCu32, dual: true }), // ع
+        0x063Au32 => .Some(ArabicForms { isolated: 0xFECDu32, final_f: 0xFECEu32, initial: 0xFECFu32, medial: 0xFED0u32, dual: true }), // غ
+        0x0640u32 => .Some(ArabicForms { isolated: 0x0640u32, final_f: 0x0640u32, initial: 0x0640u32, medial: 0x0640u32, dual: true }), // ـ tatweel
+        0x0641u32 => .Some(ArabicForms { isolated: 0xFED1u32, final_f: 0xFED2u32, initial: 0xFED3u32, medial: 0xFED4u32, dual: true }), // ف
+        0x0642u32 => .Some(ArabicForms { isolated: 0xFED5u32, final_f: 0xFED6u32, initial: 0xFED7u32, medial: 0xFED8u32, dual: true }), // ق
+        0x0643u32 => .Some(ArabicForms { isolated: 0xFED9u32, final_f: 0xFEDAu32, initial: 0xFEDBu32, medial: 0xFEDCu32, dual: true }), // ك
+        0x0644u32 => .Some(ArabicForms { isolated: 0xFEDDu32, final_f: 0xFEDEu32, initial: 0xFEDFu32, medial: 0xFEE0u32, dual: true }), // ل
+        0x0645u32 => .Some(ArabicForms { isolated: 0xFEE1u32, final_f: 0xFEE2u32, initial: 0xFEE3u32, medial: 0xFEE4u32, dual: true }), // م
+        0x0646u32 => .Some(ArabicForms { isolated: 0xFEE5u32, final_f: 0xFEE6u32, initial: 0xFEE7u32, medial: 0xFEE8u32, dual: true }), // ن
+        0x0647u32 => .Some(ArabicForms { isolated: 0xFEE9u32, final_f: 0xFEEAu32, initial: 0xFEEBu32, medial: 0xFEECu32, dual: true }), // ه
+        0x0648u32 => .Some(ArabicForms { isolated: 0xFEEDu32, final_f: 0xFEEEu32, initial: 0u32, medial: 0u32, dual: false }), // و
+        0x0649u32 => .Some(ArabicForms { isolated: 0xFEEFu32, final_f: 0xFEF0u32, initial: 0u32, medial: 0u32, dual: false }), // ى
+        0x064Au32 => .Some(ArabicForms { isolated: 0xFEF1u32, final_f: 0xFEF2u32, initial: 0xFEF3u32, medial: 0xFEF4u32, dual: true }), // ي
+        // Persian / Urdu extensions
+        0x067Eu32 => .Some(ArabicForms { isolated: 0xFB56u32, final_f: 0xFB57u32, initial: 0xFB58u32, medial: 0xFB59u32, dual: true }), // پ
+        0x0686u32 => .Some(ArabicForms { isolated: 0xFB7Au32, final_f: 0xFB7Bu32, initial: 0xFB7Cu32, medial: 0xFB7Du32, dual: true }), // چ
+        0x0698u32 => .Some(ArabicForms { isolated: 0xFB8Au32, final_f: 0xFB8Bu32, initial: 0u32, medial: 0u32, dual: false }), // ژ
+        0x06A9u32 => .Some(ArabicForms { isolated: 0xFB8Eu32, final_f: 0xFB8Fu32, initial: 0xFB90u32, medial: 0xFB91u32, dual: true }), // ک
+        0x06AFu32 => .Some(ArabicForms { isolated: 0xFB92u32, final_f: 0xFB93u32, initial: 0xFB94u32, medial: 0xFB95u32, dual: true }), // گ
+        0x06CCu32 => .Some(ArabicForms { isolated: 0xFBFCu32, final_f: 0xFBFDu32, initial: 0xFBFEu32, medial: 0xFBFFu32, dual: true }), // ی
+        0x06D2u32 => .Some(ArabicForms { isolated: 0xFBAEu32, final_f: 0xFBAFu32, initial: 0u32, medial: 0u32, dual: false }), // ے
+        _ => .None,
+    }
+}
+
+fn is_arabic_transparent(cp: u32) -> bool {
+    (cp >= 0x064Bu32 && cp <= 0x065Fu32) || cp == 0x0670u32 || (cp >= 0x0610u32 && cp <= 0x061Au32)
+}
+
+fn is_arabic_letter_or_digit(cp: u32) -> bool {
+    (cp >= 0x0600u32 && cp <= 0x06FFu32) || (cp >= 0x0750u32 && cp <= 0x077Fu32) || (cp >= 0x08A0u32 && cp <= 0x08FFu32)
+}
+
+fn is_digit_cp(cp: u32) -> bool {
+    (cp >= 0x0030u32 && cp <= 0x0039u32)
+        || (cp >= 0x0660u32 && cp <= 0x0669u32)
+        || (cp >= 0x06F0u32 && cp <= 0x06F9u32)
+}
+
+fn is_latin_cp(cp: u32) -> bool {
+    (cp >= 0x0041u32 && cp <= 0x005Au32) || (cp >= 0x0061u32 && cp <= 0x007Au32)
+}
+
+fn is_num_sep(cp: u32) -> bool {
+    cp == 0x002Eu32 || cp == 0x003Au32 || cp == 0x002Fu32 || cp == 0x002Du32
+}
+
+fn mirror_bracket(cp: u32) -> u32 {
+    match cp {
+        0x0028u32 => 0x0029u32,
+        0x0029u32 => 0x0028u32,
+        0x005Bu32 => 0x005Du32,
+        0x005Du32 => 0x005Bu32,
+        0x00ABu32 => 0x00BBu32,
+        0x00BBu32 => 0x00ABu32,
+        _ => cp,
+    }
+}
+
+fn lam_alef_ligature(alef: u32, prev_joins: bool) -> Option<u32> {
+    match alef {
+        0x0622u32 => .Some(if prev_joins { 0xFEF6u32 } else { 0xFEF5u32 }), // لآ
+        0x0623u32 => .Some(if prev_joins { 0xFEF8u32 } else { 0xFEF7u32 }), // لأ
+        0x0625u32 => .Some(if prev_joins { 0xFEFAu32 } else { 0xFEF9u32 }), // لإ
+        0x0627u32 => .Some(if prev_joins { 0xFEFCu32 } else { 0xFEFBu32 }), // لا
+        _ => .None,
+    }
+}
+
+fn push_utf8(mut out: str, cp: u32) {
+    out.push(std.text.from_scalar(std.text.Char(cp)))
+}
+
+fn reverse_slice(mut buf: Vec<u32>, start: u64, end_excl: u64) {
+    if end_excl <= start + 1u64 { return }
+    let lo = start
+    let hi = end_excl - 1u64
+    while lo < hi {
+        let tmp = buf[lo]
+        buf[lo] = buf[hi]
+        buf[hi] = tmp
+        lo += 1u64
+        hi -= 1u64
+    }
+}
+
+/// Shapes Arabic letters into Unicode Presentation Forms-B (including Lam-Alef
+/// ligatures) and reorders the string into visual LTR order so DirectWrite's
+/// LTR-only `text_win.c` renders Arabic Hijri dates and labels properly connected
+/// and right-to-left while keeping Arabic-Indic (`٠-٩`) and ASCII (`0-9`) numbers
+/// in natural LTR numeric order.
+pub fn shape_arabic_visual(text: str) -> str {
+    let n_bytes = text.len()
+    if n_bytes == 0u64 { return text.clone() }
+    let cps: Vec<u32> = []
+    let has_arabic = false
+    let pos = 0u64
+    while pos < n_bytes {
+        let d = std.text.decode_char_bounded(text, pos, n_bytes)
+        if d.len == 0u64 { break }
+        let c: u32 = d.c
+        if is_arabic_letter_or_digit(c) { has_arabic = true }
+        cps.push(c)
+        pos += d.len
+    }
+    if !has_arabic { return text.clone() }
+
+    // 1. Contextual Arabic shaping (Presentation Forms-B + Lam-Alef ligatures).
+    let shaped: Vec<u32> = []
+    let len = cps.len()
+    let i = 0u64
+    while i < len {
+        let cp = cps[i]
+        if arabic_forms(cp) is .Some(forms) {
+            // Find previous non-transparent codepoint.
+            let prev_joins = false
+            let p = i
+            while p > 0u64 {
+                p -= 1u64
+                if is_arabic_transparent(cps[p]) { continue }
+                if arabic_forms(cps[p]) is .Some(pf) { prev_joins = pf.dual }
+                break
+            }
+
+            // Check Lam-Alef ligature when current char is Lam (0x0644).
+            if cp == 0x0644u32 {
+                let q = i + 1u64
+                while q < len && is_arabic_transparent(cps[q]) { q += 1u64 }
+                if q < len {
+                    if lam_alef_ligature(cps[q], prev_joins) is .Some(lig) {
+                        shaped.push(lig)
+                        // Preserve any transparent marks between Lam and Alef.
+                        let m = i + 1u64
+                        while m < q {
+                            shaped.push(cps[m])
+                            m += 1u64
+                        }
+                        i = q + 1u64
+                        continue
+                    }
+                }
+            }
+
+            // Find next non-transparent codepoint.
+            let next_joins = false
+            if forms.dual {
+                let q = i + 1u64
+                while q < len {
+                    if is_arabic_transparent(cps[q]) { q += 1u64; continue }
+                    if arabic_forms(cps[q]) is .Some(_) { next_joins = true }
+                    break
+                }
+            }
+
+            let out_cp = if prev_joins && next_joins && forms.medial != 0u32 {
+                forms.medial
+            } else if prev_joins && forms.final_f != 0u32 {
+                forms.final_f
+            } else if next_joins && forms.initial != 0u32 {
+                forms.initial
+            } else {
+                forms.isolated
+            }
+            shaped.push(out_cp)
+        } else {
+            shaped.push(mirror_bracket(cp))
+        }
+        i += 1u64
+    }
+
+    // 2. Visual RTL reversal.
+    let slen = shaped.len()
+    reverse_slice(mut shaped, 0u64, slen)
+
+    // 3. Restore LTR order for numeric runs (Arabic-Indic ٠-٩, Persian ۰-۹, ASCII 0-9)
+    //    and embedded Latin runs inside the reversed RTL stream.
+    let k = 0u64
+    while k < slen {
+        if is_digit_cp(shaped[k]) {
+            let start = k
+            k += 1u64
+            while k < slen {
+                if is_digit_cp(shaped[k]) {
+                    k += 1u64
+                } else if is_num_sep(shaped[k]) && k + 1u64 < slen && is_digit_cp(shaped[k + 1u64]) {
+                    k += 1u64
+                } else {
+                    break
+                }
+            }
+            reverse_slice(mut shaped, start, k)
+        } else if is_latin_cp(shaped[k]) {
+            let start = k
+            k += 1u64
+            while k < slen && (is_latin_cp(shaped[k]) || is_digit_cp(shaped[k])) {
+                k += 1u64
+            }
+            reverse_slice(mut shaped, start, k)
+        } else {
+            k += 1u64
+        }
+    }
+
+    // 4. Encode back to UTF-8.
+    let out = ""
+    for idx in 0u64..slen {
+        push_utf8(mut out, shaped[idx])
+    }
+    out
+}
+
+test "shape_arabic_visual shapes and reorders Arabic Hijri date" {
+    // Plain ASCII passes through unchanged.
+    assert shape_arabic_visual("14 Rajab 1448") == "14 Rajab 1448"
+    // Arabic Hijri date: "١٤ رجب ١٤٤٨" -> visual LTR "١٤٤٨ ﺐﺟﺭ ١٤"
+    let shaped = shape_arabic_visual("١٤ رجب ١٤٤٨")
+    let expected = ""
+    // ١٤٤٨ (0x0661, 0x0664, 0x0664, 0x0668) + ' ' + ﺐ (0xFE90) + ﺟ (0xFE9F) + ﺭ (0xFEAD) + ' ' + ١٤
+    push_utf8(mut expected, 0x0661u32)
+    push_utf8(mut expected, 0x0664u32)
+    push_utf8(mut expected, 0x0664u32)
+    push_utf8(mut expected, 0x0668u32)
+    push_utf8(mut expected, 0x0020u32)
+    push_utf8(mut expected, 0xFE90u32)
+    push_utf8(mut expected, 0xFE9Fu32)
+    push_utf8(mut expected, 0xFEADu32)
+    push_utf8(mut expected, 0x0020u32)
+    push_utf8(mut expected, 0x0661u32)
+    push_utf8(mut expected, 0x0664u32)
+    assert shaped == expected
+}
+
+test "shape_arabic_visual handles Lam-Alef ligature in Hijri months" {
+    let shaped = shape_arabic_visual("جمادى الأولى")
+    assert shaped.len() > 0u64
+    // Contains isolated Lam-Alef-Hamza-Above ligature (U+FEF7) since preceding Alef doesn't left-join.
+    let lig = std.text.from_scalar(std.text.Char(0xFEF7u32))
+    assert shaped.contains(lig)
+}

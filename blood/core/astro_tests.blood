@@ -1,0 +1,42 @@
+namespace nanoprayer.astro
+
+test "julian day and century match Astronomical Algorithms" {
+    let d = nanoprayer.calendar.Date { year: 1992, month: 10, day: 13 }
+    let jd = julian_day_for_date(d)
+    assert (jd - 2448908.5).abs() < 1.0e-9
+    assert (julian_century(jd) - (-0.072183436002737855)).abs() < 1.0e-12
+    assert (mean_solar_longitude(julian_century(jd)) - 201.80719320670732).abs() < 1.0e-10
+    assert (mean_lunar_longitude(julian_century(jd)) - 38.747190008209145).abs() < 1.0e-10
+    assert (ascending_lunar_node_longitude(julian_century(jd)) - 264.657131805429).abs() < 1.0e-10
+    assert (mean_obliquity_of_the_ecliptic(julian_century(jd)) - 23.440229684413012).abs() < 1.0e-10
+    assert (mean_sidereal_time(julian_century(jd)) - 21.801339167752303).abs() < 1.0e-10
+}
+
+test "solar coordinates for 1992-10-13" {
+    let d = nanoprayer.calendar.Date { year: 1992, month: 10, day: 13 }
+    let c = solar_coordinates(julian_day_for_date(d))
+    assert (c.declination - (-7.7850685152648795)).abs() < 1.0e-9
+    assert (c.right_ascension - 198.38082214251881).abs() < 1.0e-9
+}
+
+test "solar time for 2015-07-12 at Virginia coordinates" {
+    let d = nanoprayer.calendar.Date { year: 2015, month: 7, day: 12 }
+    let geo = Geo { lat: 35.0 + 47.0 / 60.0, lng: -78.0 - 39.0 / 60.0 }
+    let st = solar_time_new(d, geo) ?? { assert false; return }
+    let expected_transit = nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2015, month: 7, day: 12 }, 17u8, 20u8, 0u8, 0i64,
+    ) ?? 0i64
+    let expected_sunrise = nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2015, month: 7, day: 12 }, 10u8, 8u8, 0u8, 0i64,
+    ) ?? 0i64
+    let expected_sunset = nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: 2015, month: 7, day: 13 }, 0u8, 32u8, 0u8, 0i64,
+    ) ?? 0i64
+    assert st.transit == expected_transit
+    assert st.sunrise == expected_sunrise
+    assert st.sunset == expected_sunset
+    let twilight_start = solar_time_for_angle(st, -6.0, false) ?? 0i64
+    let twilight_end = solar_time_for_angle(st, -6.0, true) ?? 0i64
+    assert nanoprayer.calendar.format_hm(twilight_start, 0i64) == "09:38"
+    assert nanoprayer.calendar.format_hm(twilight_end, 0i64) == "01:02"
+}

@@ -1,0 +1,1602 @@
+/// Application state, messages, derived prayer data, alerts, and agenda logic.
+namespace nanoprayer.app
+
+@derive(Eq, Copy, Show)
+pub enum Page { Today, Calendar, Agenda, Statistics, Settings, About }
+
+@derive(Eq, Copy, Show)
+pub enum AppearanceMode { System, Light, Dark }
+
+@derive(Eq, Copy, Show)
+pub enum SchedulePreset { Fifteen, Thirty, Sixty, Custom }
+
+@derive(Eq, Copy, Show)
+pub enum AlertKind { Before, OnTime, After, Repeat, Alarm }
+
+@derive(Eq, Copy, Show)
+pub enum AlertAction { Remind, Dismiss, Prayed }
+
+@derive(Show)
+pub struct AlertLabel {
+    pub title: str = ""
+    pub body: str = ""
+}
+
+@derive(Show)
+pub struct ActiveAlert {
+    pub active: bool = false
+    pub id: u64 = 0u64
+    pub slot: u8 = 0u8
+    pub kind: AlertKind = .OnTime
+    pub title: str = ""
+    pub body: str = ""
+    pub can_remind: bool = false
+    pub repeat_count: u8 = 0u8
+    pub date: nanoprayer.calendar.Date = nanoprayer.calendar.Date { year: 1970i32, month: 1u8, day: 1u8 }
+    pub occurrence_time: i64 = 0i64
+    pub display_until: i64 = 0i64
+    pub sound_kind: u8 = 0u8
+    pub volume: f32 = 0.7
+    pub source_id: u64 = 0u64
+}
+
+@derive(Copy, Show)
+pub struct RepeatEntry {
+    pub slot: u8
+    pub kind: AlertKind
+    pub date: nanoprayer.calendar.Date
+    pub occurrence_time: i64
+    pub deadline: i64
+    pub count: u8
+    pub source_id: u64
+}
+
+@derive(Show)
+pub struct AgendaDraft {
+    pub active: bool = false
+    pub edit_index: i64 = -1i64
+    pub title: str = ""
+    pub kind: nanoprayer.agenda.Kind = .Event
+    pub calendar: nanoprayer.agenda.CalendarKind = .Gregorian
+    pub date_text: str = ""
+    pub time_text: str = "09:00"
+    pub timing: nanoprayer.agenda.Timing = .Fixed
+    pub fajr_minutes: i64 = 30i64
+    pub recurrence: nanoprayer.agenda.Recurrence = .Once
+    pub enabled: bool = true
+    pub play_sound: bool = false
+    pub sound_path: str = ""
+    pub error: str = ""
+}
+
+pub enum Msg {
+    Tick
+    Go { page: Page }
+    ToggleSky
+    CloseSky
+    SkyMinute { minute: i64 }
+    OpenLocation
+    CloseLocation
+    SearchChanged { query: str }
+    SelectCity { index: u64 }
+    ToggleTheme
+    ToggleClock
+    ToggleHijri
+    ToggleArabic
+    CycleMethod
+    ToggleMadhab
+    CycleHighLatitude
+    CyclePreset
+    AdjustFajr { delta: i64 }
+    AdjustSunrise { delta: i64 }
+    AdjustDhuhr { delta: i64 }
+    AdjustAsr { delta: i64 }
+    AdjustMaghrib { delta: i64 }
+    AdjustIsha { delta: i64 }
+    AdjustQiyam { delta: i64 }
+    HijriMinus
+    HijriPlus
+    CalendarPrev
+    CalendarNext
+    CalendarToday
+    CalendarPick { day: u8 }
+    Tab { index: u64 }
+    // Reminder settings
+    SelectReminderSlot { slot: u8 }
+    ToggleReminderEnabled
+    ToggleReminderBefore
+    ToggleReminderAfter
+    TogglePlayBefore
+    TogglePlayAdhan
+    TogglePlayAfter
+    ToggleReminderNotify
+    MinutesBeforeMinus
+    MinutesBeforePlus
+    MinutesAfterMinus
+    MinutesAfterPlus
+    ReminderVolumeMinus
+    ReminderVolumePlus
+    GlobalVolumeMinus
+    GlobalVolumePlus
+    ToggleNotifications
+    ToggleQuietHours
+    QuietStartMinus
+    QuietStartPlus
+    QuietEndMinus
+    QuietEndPlus
+    ToggleMute
+    ToggleMinimizeTray
+    ToggleStartMinimized
+    ToggleAutoStart
+    ToggleAutoUpdate
+    TestReminder { slot: u8 }
+    TestClassicSound
+    StopAudio
+    // Appearance and language
+    ToggleLanguagePicker
+    SelectLanguage { index: u64 }
+    AccentPick { index: u64 }
+    ToggleGradient
+    FontScaleDown
+    FontScaleUp
+    // Alerts
+    RespondAlert { action: AlertAction }
+    // Agenda CRUD
+    ToggleAgenda { index: u64 }
+    AgendaNew { kind: u64 }
+    AgendaPreset { index: u64 }
+    AgendaEdit { index: u64 }
+    AgendaDelete { index: u64 }
+    AgendaSave
+    AgendaCancel
+    AgendaTitleChanged { text: str }
+    AgendaDateChanged { text: str }
+    AgendaTimeChanged { text: str }
+    AgendaCycleKind
+    AgendaCycleCalendar
+    AgendaCycleRecurrence
+    AgendaToggleTiming
+    AgendaToggleEnabled
+    AgendaToggleSound
+    AgendaFajrMinus
+    AgendaFajrPlus
+    AgendaPreviewSound
+    ClearAgenda
+    // Statistics
+    ToggleCompleted { index: u64 }
+    StatsPeriod { index: u64 }
+    // Tray / application
+    WindowClose
+    WindowShow
+    TrayToggleMute
+    Quit
+    // Parity additions
+    OpenReminder { slot: u8 }
+    LanguageSearchChanged { text: str }
+    OpenAgendaEditor { index: u64 }
+    AgendaNewForDate { date_text: str, kind: u64 }
+    SetTheme { mode: AppearanceMode }
+    AccentHexChanged { text: str }
+    GradientStartChanged { text: str }
+    GradientEndChanged { text: str }
+    ToggleElevation
+    ToggleShowTime
+    ToggleShowCountdown
+    ToggleNotifPlaySound
+    PickAdhanSound
+    ClearAdhanSound
+    PickReminderSound
+    ClearReminderSound
+    PreviewAdhanSound
+    PreviewReminderSound
+    TogglePauseAudio
+    RemoveSavedLocation { index: u64 }
+    DetectLocation
+    AutoAlignHijri
+    ToggleHijriAutoAlign
+    CheckUpdates
+    OpenUpdatePage
+    AgendaAskDelete { index: u64 }
+    AgendaCancelDelete
+    AgendaPickSound
+    AgendaClearSound
+    // Wave 2A additions
+    SaveSettings
+    AdjustMinutesBefore { delta: i64 }
+    AdjustMinutesAfter { delta: i64 }
+    AgendaRequestClear
+    AgendaConfirmClear
+    AgendaCancelClear
+    OpenLocationSettings
+    OpenUrl { url: str }
+    OpenCreditsLink
+}
+
+pub struct AppState {
+    pub page: Page = .Today
+    pub now: i64 = 0i64
+    pub cities: Vec<nanoprayer.cities.City> = []
+    pub city_index: u64 = 6u64
+    pub settings: nanoprayer.model.PrayerSettings = nanoprayer.model.PrayerSettings {}
+    pub theme: AppearanceMode = .System
+    pub system_light: bool = false
+    pub clock: nanoprayer.model.ClockFormat = .Hour12
+    pub language: str = "en"
+    pub language_picker: bool = false
+    pub language_search: str = ""
+    pub accent_index: u64 = 0u64
+    pub accent_hex: str = "#7891df"
+    pub accent_hex_draft: str = "#7891df"
+    pub gradient: bool = false
+    pub gradient_start: str = "#7891df"
+    pub gradient_start_draft: str = "#7891df"
+    pub gradient_end: str = "#a674c9"
+    pub gradient_end_draft: str = "#a674c9"
+    pub hex_error: str = ""
+    pub elevation: bool = false
+    pub font_scale: f32 = 1.0
+    pub saved: Vec<u64> = []
+    pub custom_city_index: i64 = -1i64
+    pub geo_pending: bool = false
+    pub geo_status: str = ""
+    pub day: Option<nanoprayer.today.DayTimes> = .None
+    pub qiyam: Option<nanoprayer.today.QiyamWindow> = .None
+    pub hijri: nanoprayer.calendar.HijriDate = nanoprayer.calendar.HijriDate { year: 1447i32, month: 7u8, day: 1u8 }
+    pub sky: Option<nanoprayer.sky.SkyData> = .None
+    pub sky_preview: bool = false
+    pub preview_minute: i64 = 0i64
+    pub location_picker: bool = false
+    pub search: str = ""
+    pub cal_year: i32 = 2026i32
+    pub cal_month: u8 = 12u8
+    pub cal_selected: u8 = 23u8
+    pub cal_day: Option<nanoprayer.today.DayTimes> = .None
+    pub cal_day_qiyam: Option<nanoprayer.today.QiyamWindow> = .None
+    pub settings_tab: u64 = 0u64
+    pub schedule_preset: SchedulePreset = .Fifteen
+    // Reminder configuration
+    pub reminders: [nanoprayer.reminders.ReminderConfig; 7] = nanoprayer.reminders.defaults()
+    pub selected_reminder: u8 = 0u8
+    pub global_volume: f32 = 0.7
+    pub notifications_enabled: bool = true
+    pub notification_show_time: bool = true
+    pub notification_show_countdown: bool = true
+    pub notification_play_sound: bool = true
+    pub quiet_enabled: bool = false
+    pub quiet_start: u8 = 22u8
+    pub quiet_end: u8 = 6u8
+    pub muted: bool = false
+    pub minimize_to_tray: bool = true
+    pub start_minimized: bool = false
+    pub auto_start: bool = false
+    pub auto_update_check: bool = true
+    pub hijri_auto_align: bool = false
+    pub hijri_align_pending: bool = false
+    pub hijri_align_status: str = ""
+    pub hijri_align_attempt_date: str = ""
+    pub update_checking: bool = false
+    pub update_checked: bool = false
+    pub update_available: bool = false
+    pub update_state: str = ""
+    pub update_message: str = ""
+    pub update_latest: str = ""
+    pub update_url: str = ""
+    pub update_notes: str = ""
+    pub update_published: str = ""
+    pub update_prerelease: bool = false
+    // Alerts and audio intent
+    pub alert: ActiveAlert = ActiveAlert {}
+    pub next_alert_id: u64 = 0u64
+    pub repeats: Vec<RepeatEntry> = []
+    pub fired: Vec<str> = []
+    pub audio_cmd: u8 = 0u8
+    pub audio_vol: f32 = 0.7
+    pub audio_path: str = ""
+    pub audio_fallback: u8 = 0u8
+    pub audio_preview: bool = false
+    pub preview_target: str = ""
+    pub preview_slot: u64 = 0u64
+    pub audio_playing_name: str = ""
+    pub audio_paused: bool = false
+    pub sound_playing: bool = false
+    pub audio_status: str = ""
+    pub notify_pending: bool = false
+    pub notify_title: str = ""
+    pub notify_body: str = ""
+    pub custom_adhan: Vec<str> = []
+    pub custom_reminder: Vec<str> = []
+    // Agenda
+    pub agenda: Vec<nanoprayer.agenda.Item> = []
+    pub draft: AgendaDraft = AgendaDraft {}
+    pub pending_delete: i64 = -1i64
+    pub confirm_clear_agenda: bool = false
+    pub agenda_saved: bool = false
+    pub alarm_delivered: Vec<str> = []
+    // Statistics
+    pub completed: [bool; 6] = [false, false, false, false, false, false]
+    pub stats_date: nanoprayer.calendar.Date = nanoprayer.calendar.Date { year: 1970i32, month: 1u8, day: 1u8 }
+    pub history: Vec<nanoprayer.statistics.DayLog> = []
+    pub stats_total: u64 = 0u64
+    pub stats_period: u64 = 1u64
+    // Application window/tray and persistence
+    pub save_requested: bool = false
+    pub save_feedback: str = "Auto-saved"
+    pub save_error: str = ""
+    pub save_flash_ticks: u64 = 0u64
+    pub window_hidden: bool = false
+    pub tray_ready: bool = false
+    pub status: str = ""
+    // Real NanoPrayer assets uploaded to the main window at startup.
+    pub logo_img: ui.ImageId = ui.ImageId.none()
+    pub logo_w: u64 = 0u64
+    pub logo_h: u64 = 0u64
+    pub banner_img: ui.ImageId = ui.ImageId.none()
+    pub banner_w: u64 = 0u64
+    pub banner_h: u64 = 0u64
+}
+
+pub fn wall_now() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+pub fn active_city(s: AppState) -> nanoprayer.cities.City {
+    let c = s.cities[s.city_index]
+    nanoprayer.cities.City {
+        name: c.name.clone()
+        country: c.country.clone()
+        country_code: c.country_code.clone()
+        latitude: c.latitude
+        longitude: c.longitude
+        timezone: c.timezone.clone()
+    }
+}
+
+pub fn active_geo(s: AppState) -> nanoprayer.astro.Geo {
+    let c = active_city(s)
+    nanoprayer.astro.Geo { lat: c.latitude, lng: c.longitude }
+}
+
+pub fn active_zone(s: AppState) -> str {
+    let c = active_city(s)
+    c.timezone.clone()
+}
+
+pub fn today_seconds(s: AppState, now: i64) -> nanoprayer.calendar.Date {
+    nanoprayer.zone.local_date(active_zone(s), now)
+}
+
+pub fn today_mask(s: AppState) -> u8 {
+    nanoprayer.statistics.mask_of(s.completed)
+}
+
+fn stats_rollover(mut s: AppState, today: nanoprayer.calendar.Date) {
+    if s.stats_date != today {
+        if s.stats_date.year > 1970i32 {
+            nanoprayer.statistics.upsert(mut s.history, s.stats_date, today_mask(s))
+        }
+        for i in 0..6u64 { s.completed[i] = false }
+        s.stats_total = 0u64
+        s.stats_date = today
+        s.save_requested = true
+    }
+}
+
+/// Recompute the day's timetable, Hijri date, Qiyam, sky, stats rollover, and due alerts.
+pub fn refresh_at(mut s: AppState, now: i64) {
+    s.now = now
+    let city = active_city(s)
+    let geo = nanoprayer.astro.Geo { lat: city.latitude, lng: city.longitude }
+    let zone = city.timezone
+    let opts = nanoprayer.model.options(s.settings)
+    let adj = s.settings.adjustments
+    let today = nanoprayer.zone.local_date(zone, now)
+    stats_rollover(mut s, today)
+    let day = nanoprayer.today.calculate_today_at(zone, geo, opts, adj, now)
+    if day is .Some(d) {
+        s.day = .Some(d)
+        s.hijri = nanoprayer.model.hijri_on(d.date, s.settings.hijri_offset)
+        let prev_date = nanoprayer.calendar.add_days(d.date, -1i64)
+        let prev_q = nanoprayer.today.qiyam_on(zone, prev_date, geo, opts, adj, s.settings.qiyam_offset)
+        if prev_q is .Some(w) && w.end_utc > now {
+            s.qiyam = .Some(w)
+        } else {
+            s.qiyam = nanoprayer.today.qiyam_on(zone, d.date, geo, opts, adj, s.settings.qiyam_offset)
+        }
+    } else {
+        s.day = .None
+        s.qiyam = .None
+    }
+    s.sky = .Some(nanoprayer.sky.sky_at(now, city.latitude, city.longitude))
+    if s.sky_preview {
+        let first = nanoprayer.calendar.day_number(today) * 86400i64
+        let last = first + 86399i64
+        if s.preview_minute < first / 60i64 || s.preview_minute > last / 60i64 {
+            s.preview_minute = now / 60i64
+        }
+    }
+    evaluate_alerts(mut s, now)
+}
+
+pub fn blank_paths() -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..7u64 { out.push("".clone()) }
+    out
+}
+
+pub fn ensure_sound_paths(mut s: AppState) {
+    while s.custom_adhan.len() < 7u64 { s.custom_adhan.push("".clone()) }
+    while s.custom_reminder.len() < 7u64 { s.custom_reminder.push("".clone()) }
+    while s.custom_adhan.len() > 7u64 { let _ = try { s.custom_adhan.remove(s.custom_adhan.len() - 1u64)?; true } catch { _ => false } }
+    while s.custom_reminder.len() > 7u64 { let _ = try { s.custom_reminder.remove(s.custom_reminder.len() - 1u64)?; true } catch { _ => false } }
+}
+
+pub fn initial_state(now: i64) -> AppState {
+    let s = AppState {
+        cities: nanoprayer.cities.default_cities()
+        city_index: 6u64
+        page: .Today
+        status: ""
+        saved: [6u64]
+        custom_adhan: blank_paths()
+        custom_reminder: blank_paths()
+    }
+    refresh_at(mut s, now)
+    s
+}
+
+pub fn saved_contains(s: AppState, city: u64) -> bool {
+    for i in 0..s.saved.len() {
+        if s.saved[i] == city { return true }
+    }
+    false
+}
+
+pub fn save_city_index(mut s: AppState, index: u64) {
+    if index < s.cities.len() && !saved_contains(s, index) {
+        s.saved.push(index)
+    }
+}
+
+pub fn city_label(s: AppState) -> str {
+    let c = active_city(s)
+    "${c.name}, ${c.country}"
+}
+
+pub fn qiyam_for_selected(s: AppState, date: nanoprayer.calendar.Date) -> Option<nanoprayer.today.QiyamWindow> {
+    let city = active_city(s)
+    let geo = nanoprayer.astro.Geo { lat: city.latitude, lng: city.longitude }
+    nanoprayer.today.qiyam_on(
+        city.timezone, date, geo, nanoprayer.model.options(s.settings),
+        s.settings.adjustments, s.settings.qiyam_offset,
+    )
+}
+
+pub fn day_for_date(s: AppState, date: nanoprayer.calendar.Date, now: i64) -> Option<nanoprayer.today.DayTimes> {
+    let city = active_city(s)
+    let geo = nanoprayer.astro.Geo { lat: city.latitude, lng: city.longitude }
+    let opts = nanoprayer.model.options(s.settings)
+    nanoprayer.today.calculate_at(
+        city.timezone, date, geo, opts, s.settings.adjustments, now,
+    )
+}
+
+pub fn quiet_now(s: AppState, now: i64) -> bool {
+    if !s.quiet_enabled { return false }
+    let zone = active_zone(s)
+    let h = nanoprayer.reminders.local_hour(zone, now)
+    nanoprayer.reminders.is_quiet_hour(h, s.quiet_start, s.quiet_end)
+}
+
+fn muted_now(s: AppState, now: i64) -> bool {
+    s.muted || quiet_now(s, now)
+}
+
+fn contains_str(items: Vec<str>, needle: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == needle { return true }
+    }
+    false
+}
+
+fn fired_key(slot: u8, phase: nanoprayer.reminders.Phase, deadline: i64) -> str {
+    let p = match phase { .Before => 0u8, .OnTime => 1u8, .After => 2u8 }
+    "p:${slot}:${p}:${deadline}"
+}
+
+fn has_repeat_for(s: AppState, slot: u8, date: nanoprayer.calendar.Date, occurrence_time: i64) -> bool {
+    for i in 0..s.repeats.len() {
+        let r = s.repeats[i]
+        if r.slot == slot && r.date == date && r.occurrence_time == occurrence_time { return true }
+    }
+    false
+}
+
+pub fn alert_kind_name(k: AlertKind) -> str {
+    match k {
+        .Before => "Before", .OnTime => "On time", .After => "After",
+        .Repeat => "Repeat", .Alarm => "Alarm",
+    }
+}
+
+fn prayer_display(s: AppState, slot: u8, ts: i64) -> str {
+    let zone = active_zone(s)
+    nanoprayer.model.format_clock_at(ts, zone, s.clock)
+}
+
+fn queue_bundled_audio(mut s: AppState, kind: u8, volume: f32) {
+    s.audio_cmd = kind
+    s.audio_path = ""
+    s.audio_fallback = 0u8
+    s.audio_preview = false
+    s.preview_target = ""
+    s.preview_slot = 0u64
+    s.audio_vol = volume
+    s.sound_playing = true
+    s.audio_paused = false
+}
+
+/// Queues a scheduled custom file. `fallback` is the bundled sound kind that
+/// plays when the custom file is missing or cannot be decoded (0 = none).
+fn queue_path_scheduled(mut s: AppState, path: str, volume: f32, fallback: u8) {
+    s.audio_cmd = 5u8
+    s.audio_path = path.clone()
+    s.audio_fallback = fallback
+    s.audio_preview = false
+    s.preview_target = ""
+    s.preview_slot = 0u64
+    s.audio_vol = volume
+    s.sound_playing = true
+    s.audio_paused = false
+}
+
+fn queue_preview_bundled(mut s: AppState, kind: u8, volume: f32) {
+    queue_bundled_audio(mut s, kind, volume)
+    s.audio_preview = true
+}
+
+fn queue_preview_path(mut s: AppState, path: str, volume: f32) {
+    queue_path_scheduled(mut s, path, volume, 0u8)
+    s.audio_preview = true
+}
+
+fn queue_notification(mut s: AppState, title: str, body: str) {
+    s.notify_pending = true
+    s.notify_title = title.clone()
+    s.notify_body = body.clone()
+}
+
+pub fn custom_adhan_path(s: AppState, slot: u8) -> str {
+    let i = slot.to_u64()
+    if i < s.custom_adhan.len() { s.custom_adhan[i].clone() } else { "".clone() }
+}
+
+pub fn custom_reminder_path(s: AppState, slot: u8) -> str {
+    let i = slot.to_u64()
+    if i < s.custom_reminder.len() { s.custom_reminder[i].clone() } else { "".clone() }
+}
+
+fn queue_phase_audio(mut s: AppState, slot: u8, phase: nanoprayer.reminders.Phase, sound_on: bool, volume: f32) {
+    if !sound_on || !s.notification_play_sound { return }
+    if phase == .OnTime {
+        let kind = if slot == 0u8 { 2u8 } else if slot < 6u8 { 1u8 } else { 3u8 }
+        let custom = custom_adhan_path(s, slot)
+        if custom != "" {
+            queue_path_scheduled(mut s, custom, volume, kind)
+            return
+        }
+        queue_bundled_audio(mut s, kind, volume)
+    } else {
+        let custom = custom_reminder_path(s, slot)
+        if custom != "" {
+            queue_path_scheduled(mut s, custom, volume, 3u8)
+            return
+        }
+        queue_bundled_audio(mut s, 3u8, volume)
+    }
+}
+
+fn dispatch_alert(
+    mut s: AppState,
+    slot: u8,
+    kind: AlertKind,
+    title: str,
+    body: str,
+    date: nanoprayer.calendar.Date,
+    occurrence_time: i64,
+    now: i64,
+    can_remind: bool,
+    sound_kind: u8,
+    volume: f32,
+    source_id: u64,
+    count: u8,
+) {
+    s.next_alert_id += 1u64
+    s.alert = ActiveAlert {
+        active: true
+        id: s.next_alert_id
+        slot
+        kind
+        title: title.clone()
+        body: body.clone()
+        can_remind
+        repeat_count: count
+        date
+        occurrence_time
+        display_until: now + 60i64
+        sound_kind
+        volume
+        source_id
+    }
+}
+
+fn stop_audio_intent(mut s: AppState) {
+    s.audio_cmd = 4u8
+    s.audio_path = ""
+    s.sound_playing = false
+    s.audio_paused = false
+    s.audio_preview = false
+    s.preview_target = ""
+    s.preview_slot = 0u64
+}
+
+fn close_alert(mut s: AppState) {
+    s.alert.active = false
+    stop_audio_intent(mut s)
+}
+
+fn sound_kind_for_phase(phase: nanoprayer.reminders.Phase, slot: u8) -> u8 {
+    match phase {
+        .Before => 3u8
+        .After => 3u8
+        .OnTime => if slot == 0u8 { 2u8 } else if slot < 6u8 { 1u8 } else { 3u8 },
+    }
+}
+
+pub fn localized_slot_name(lang: str, slot: u8) -> str {
+    let key = match slot {
+        0u8 => "prayerFajr"
+        1u8 => "prayerSunrise"
+        2u8 => "prayerDhuhr"
+        3u8 => "prayerAsr"
+        4u8 => "prayerMaghrib"
+        5u8 => "prayerIsha"
+        _ => "qiyam"
+    }
+    nanoprayer.app.i18n.tr(lang, key)
+}
+
+pub fn reminder_label(s: AppState, slot: u8, phase: nanoprayer.reminders.Phase, occurrence_time: i64, now: i64) -> AlertLabel {
+    let name = localized_slot_name(s.language, slot)
+    let ts = prayer_display(s, slot, occurrence_time)
+    let show_time = s.notification_show_time
+    let show_cd = s.notification_show_countdown
+    let title = match phase {
+        .Before => "${name} Reminder"
+        .OnTime => if slot == 6u8 { "${name} time begins" } else { "Time for ${name}" }
+        .After => "${name} Passed"
+    }
+    let body = match phase {
+        .Before => if slot == 6u8 {
+            if show_time { "${name} starts at ${ts}" } else { "${name} starts soon" }
+        } else {
+            let mins = ((occurrence_time - now) + 59i64) / 60i64
+            if show_cd && show_time {
+                "${name} is in ${mins} minutes at ${ts}"
+            } else if show_cd {
+                "${name} is in ${mins} minutes"
+            } else if show_time {
+                "${name} is at ${ts}"
+            } else {
+                "${name} is coming up soon"
+            }
+        }
+        .OnTime => if slot == 6u8 {
+            if show_time { "${name} time begins at ${ts}" } else { "${name} time begins" }
+        } else if show_time {
+            "It is now time for ${name} at ${ts}"
+        } else {
+            "It is now time for ${name}"
+        }
+        .After => if slot == 6u8 {
+            if show_time { "${name} reminder (${ts})" } else { "${name} reminder" }
+        } else {
+            let mins = (now - occurrence_time) / 60i64
+            if show_cd && show_time {
+                "${name} was ${mins} minutes ago at ${ts}"
+            } else if show_cd {
+                "${name} was ${mins} minutes ago"
+            } else if show_time {
+                "${name} was at ${ts}"
+            } else {
+                "${name} has passed"
+            }
+        }
+    }
+    AlertLabel { title, body }
+}
+
+fn phase_alert_kind(phase: nanoprayer.reminders.Phase) -> AlertKind {
+    match phase { .Before => .Before, .OnTime => .OnTime, .After => .After }
+}
+
+fn dispatch_due_reminder(mut s: AppState, due: nanoprayer.reminders.Due, date: nanoprayer.calendar.Date, now: i64) {
+    if due.phase == .After && has_repeat_for(s, due.slot, date, due.occurrence_time) {
+        return
+    }
+    let cfg = s.reminders[due.slot.to_u64()]
+    if muted_now(s, now) { return }
+    let label = reminder_label(s, due.slot, due.phase, due.occurrence_time, now)
+    let sound_on = match due.phase {
+        .Before => cfg.play_sound_before
+        .OnTime => cfg.play_adhan
+        .After => cfg.play_sound_after
+    }
+    let show = cfg.show_notification && s.notifications_enabled
+    let audible = sound_on && s.notification_play_sound
+    let sk = if audible { sound_kind_for_phase(due.phase, due.slot) } else { 0u8 }
+    let vol = nanoprayer.reminders.volume(s.global_volume, cfg.volume)
+    queue_phase_audio(mut s, due.slot, due.phase, sound_on, vol)
+    if due.slot == 6u8 {
+        // Qiyam reminders use a system notification plus audio, matching the reference.
+        if show {
+            let msg = match due.phase {
+                .Before => "Qiyam starts soon".clone()
+                .OnTime => "Qiyam time begins".clone()
+                .After => "Qiyam reminder".clone()
+            }
+            queue_notification(mut s, "Qiyam", msg)
+        }
+        return
+    }
+    if show {
+        dispatch_alert(
+            mut s, due.slot, phase_alert_kind(due.phase), label.title, label.body, date, due.occurrence_time,
+            now, due.phase == .OnTime, sk, vol, 0u64, 0u8,
+        )
+    }
+}
+
+fn dispatch_repeat(mut s: AppState, r: RepeatEntry, now: i64) {
+    if muted_now(s, now) { return }
+    let title = ""
+    let body = ""
+    let sound = 0u8
+    let vol = s.global_volume
+    let date = r.date
+    let occurrence = r.occurrence_time
+    let source_id = r.source_id
+    let ix_found = find_agenda_index(s.agenda, r.source_id)
+    if r.slot == 7u8 {
+        if ix_found is .Some(ix) {
+            let it = s.agenda[ix]
+            title = "${it.title} Reminder"
+            body = "Snoozed alarm for ${it.title}.".clone()
+            if it.play_sound && s.notification_play_sound {
+                sound = agenda_sound_kind(it.sound)
+                if it.sound_path != "" {
+                    queue_path_scheduled(mut s, it.sound_path, s.global_volume, 0u8)
+                } else {
+                    queue_bundled_audio(mut s, sound, s.global_volume)
+                }
+            }
+        } else {
+            return
+        }
+    } else if r.slot == 6u8 {
+        let qname = localized_slot_name(s.language, 6u8)
+        title = "${qname} Reminder"
+        body = "You asked to be reminded about ${qname}."
+        let cfg = s.reminders[6]
+        sound = if cfg.play_sound_after && s.notification_play_sound { 3u8 } else { 0u8 }
+        vol = nanoprayer.reminders.volume(s.global_volume, cfg.volume)
+        if sound != 0u8 {
+            let custom = custom_reminder_path(s, r.slot)
+            if custom != "" { queue_path_scheduled(mut s, custom, vol, 3u8) } else { queue_bundled_audio(mut s, 3u8, vol) }
+        }
+    } else {
+        let name = localized_slot_name(s.language, r.slot)
+        title = "${name} Reminder"
+        body = "You asked to be reminded about ${name}."
+        let cfg = s.reminders[r.slot.to_u64()]
+        sound = if cfg.play_sound_after && s.notification_play_sound { 3u8 } else { 0u8 }
+        vol = nanoprayer.reminders.volume(s.global_volume, cfg.volume)
+        if sound != 0u8 {
+            let custom = custom_reminder_path(s, r.slot)
+            if custom != "" { queue_path_scheduled(mut s, custom, vol, 3u8) } else { queue_bundled_audio(mut s, 3u8, vol) }
+        }
+    }
+    let can = r.count < 6u8
+    dispatch_alert(mut s, r.slot, .Repeat, title, body, date, occurrence, now, can, sound, vol, source_id, r.count)
+}
+
+pub fn agenda_sound_kind(sound: u8) -> u8 {
+    match sound {
+        1u8 => 1u8,
+        2u8 => 2u8,
+        _ => 3u8,
+    }
+}
+
+fn find_agenda_index(items: Vec<nanoprayer.agenda.Item>, id: u64) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn dispatch_agenda_alarm(mut s: AppState, item: nanoprayer.agenda.Item, due: i64, now: i64) {
+    let _ = due
+    let _ = now
+    if muted_now(s, now) { return }
+    if item.play_sound && s.notification_play_sound {
+        if item.sound_path != "" {
+            queue_path_scheduled(mut s, item.sound_path, s.global_volume, 0u8)
+        } else {
+            queue_bundled_audio(mut s, agenda_sound_kind(item.sound), s.global_volume)
+        }
+    }
+    if s.notifications_enabled {
+        queue_notification(mut s, item.title, "NanoPrayer")
+    }
+}
+
+/// Evaluate repeats, prayer reminders, and agenda alarms for this instant.
+pub fn evaluate_alerts(mut s: AppState, now: i64) {
+    if s.alert.active && now >= s.alert.display_until {
+        let hold = s.alert.kind == .OnTime && s.sound_playing
+        if !hold { close_alert(mut s) }
+    }
+    // Due snoozed repeats.
+    let rn = s.repeats.len()
+    for i in 0..rn {
+        if i >= s.repeats.len() { break }
+        let r = s.repeats[i]
+        if r.deadline > 0i64 && now >= r.deadline {
+            s.repeats[i].deadline = 0i64
+            if !muted_now(s, now) {
+                dispatch_repeat(mut s, r, now)
+            }
+        }
+    }
+    // Prayer reminders and Qiyam.
+    if s.day is .Some(day) {
+        let dues = nanoprayer.reminders.due_for(day, s.qiyam, s.reminders, now)
+        for i in 0..dues.len() {
+            let d = dues[i]
+            let key = fired_key(d.slot, d.phase, d.deadline)
+            if !contains_str(s.fired, key) {
+                s.fired.push(key)
+                dispatch_due_reminder(mut s, d, day.date, now)
+            }
+        }
+    }
+    // Agenda alarms due on today's local civil date (delivered once per occurrence).
+    let today = s.stats_date
+    let city = active_city(s)
+    let geo = nanoprayer.astro.Geo { lat: city.latitude, lng: city.longitude }
+    let opts = nanoprayer.model.options(s.settings)
+    for i in 0..s.agenda.len() {
+        let item = s.agenda[i]
+        if item.kind == .Alarm && item.enabled {
+            if nanoprayer.agenda.alarm_due_utc(item, today, city.timezone, geo, opts, s.settings.adjustments, s.settings.hijri_offset) is .Some(due) {
+                if now >= due && now - due < 90i64 {
+                    let key = "a:${item.id}:${due}"
+                    if !contains_str(s.alarm_delivered, key) {
+                        s.alarm_delivered.push(key)
+                        s.save_requested = true
+                        dispatch_agenda_alarm(mut s, item, due, now)
+                    }
+                }
+            }
+        }
+    }
+    if s.fired.len() > 256u64 {
+        s.fired.clear()
+    }
+    if s.alarm_delivered.len() > 512u64 {
+        s.alarm_delivered.clear()
+    }
+}
+
+pub fn respond_alert(mut s: AppState, action: AlertAction, now: i64) {
+    if !s.alert.active { return }
+    let slot = s.alert.slot
+    let kind = s.alert.kind
+    let date = s.alert.date
+    let occ = s.alert.occurrence_time
+    let can_remind = s.alert.can_remind
+    let source_id = s.alert.source_id
+    match action {
+        .Remind => {
+            if !can_remind { return }
+            // Remember or bump the repeat for this occurrence, then close the alert.
+            let found = false
+            for i in 0..s.repeats.len() {
+                let r = s.repeats[i]
+                if r.slot == slot && r.date == date && r.occurrence_time == occ && r.source_id == source_id {
+                    let next_count = if r.count >= 6u8 { 6u8 } else { r.count + 1u8 }
+                    s.repeats[i].deadline = now + 300i64
+                    s.repeats[i].count = next_count
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                s.repeats.push(RepeatEntry {
+                    slot, kind, date, occurrence_time: occ,
+                    deadline: now + 300i64, count: 1u8, source_id,
+                })
+            }
+            close_alert(mut s)
+        }
+        .Dismiss => {
+            for i in 0..s.repeats.len() {
+                let r = s.repeats[i]
+                if r.slot == slot && r.date == date && r.occurrence_time == occ && r.source_id == source_id {
+                    s.repeats[i].deadline = 0i64
+                }
+            }
+            close_alert(mut s)
+        }
+        .Prayed => {
+            if slot < 6u8 {
+                let ix = slot.to_u64()
+                let bit = 1u8 << slot
+                if date == s.stats_date {
+                    s.completed[ix] = true
+                    let mask = today_mask(s)
+                    nanoprayer.statistics.upsert(mut s.history, s.stats_date, mask)
+                    s.stats_total = mask_count_to_u64(mask)
+                } else {
+                    let old = nanoprayer.statistics.get_mask(s.history, date)
+                    let already = (old & bit) != 0u8
+                    nanoprayer.statistics.upsert(mut s.history, date, old | bit)
+                    if !already { s.stats_total += 1u64 }
+                }
+                s.save_requested = true
+            }
+            for i in 0..s.repeats.len() {
+                let r = s.repeats[i]
+                if r.slot == slot && r.date == date && r.occurrence_time == occ {
+                    s.repeats[i].deadline = 0i64
+                }
+            }
+            close_alert(mut s)
+        }
+    }
+}
+
+fn mask_count_to_u64(mask: u8) -> u64 {
+    nanoprayer.statistics.mask_count(mask)
+}
+
+pub fn test_reminder(mut s: AppState, slot: u8, now: i64) {
+    let ix = if slot > 6u8 { 6u8 } else { slot }
+    let cfg = s.reminders[ix.to_u64()]
+    let name = localized_slot_name(s.language, ix)
+    let sound = if cfg.play_adhan {
+        sound_kind_for_phase(.OnTime, ix)
+    } else if cfg.play_sound_before || cfg.play_sound_after {
+        3u8
+    } else {
+        0u8
+    }
+    let vol = nanoprayer.reminders.volume(s.global_volume, cfg.volume)
+    if sound != 0u8 && s.notification_play_sound {
+        if cfg.play_adhan {
+            let custom = custom_adhan_path(s, ix)
+            if custom != "" {
+                queue_path_scheduled(mut s, custom, vol, sound)
+            } else {
+                queue_bundled_audio(mut s, sound, vol)
+            }
+        } else {
+            let custom = custom_reminder_path(s, ix)
+            if custom != "" {
+                queue_path_scheduled(mut s, custom, vol, 3u8)
+            } else {
+                queue_bundled_audio(mut s, 3u8, vol)
+            }
+        }
+    }
+    dispatch_alert(
+        mut s, ix, .Repeat, "${name} reminder preview".clone(),
+        "This is how your ${name} reminder will sound and appear.".clone(),
+        s.stats_date, now, now, false, sound, vol, 0u64, 0u8,
+    )
+    s.alert.display_until = now + 20i64
+}
+
+fn preview_blocked(s: AppState) -> bool {
+    s.alert.active || (s.sound_playing && !s.audio_preview)
+}
+
+pub fn test_classic_sound(mut s: AppState) {
+    if preview_blocked(s) {
+        s.status = "Wait for the active alert to finish.".clone()
+        return
+    }
+    queue_preview_bundled(mut s, 3u8, s.global_volume)
+    s.preview_target = "audio".clone()
+    s.preview_slot = 0u64
+}
+
+pub fn preview_adhan_sound(mut s: AppState) {
+    if preview_blocked(s) {
+        s.status = "Wait for the active alert to finish.".clone()
+        return
+    }
+    let slot = s.selected_reminder
+    let cfg = s.reminders[slot.to_u64()]
+    let vol = nanoprayer.reminders.volume(s.global_volume, cfg.volume)
+    let custom = custom_adhan_path(s, slot)
+    if custom != "" {
+        queue_preview_path(mut s, custom, vol)
+    } else {
+        let kind = if slot == 0u8 { 2u8 } else if slot < 6u8 { 1u8 } else { 3u8 }
+        queue_preview_bundled(mut s, kind, vol)
+    }
+    s.preview_target = "adhan".clone()
+    s.preview_slot = slot.to_u64()
+}
+
+pub fn preview_reminder_sound(mut s: AppState) {
+    if preview_blocked(s) {
+        s.status = "Wait for the active alert to finish.".clone()
+        return
+    }
+    let slot = s.selected_reminder
+    let cfg = s.reminders[slot.to_u64()]
+    let vol = nanoprayer.reminders.volume(s.global_volume, cfg.volume)
+    let custom = custom_reminder_path(s, slot)
+    if custom != "" {
+        queue_preview_path(mut s, custom, vol)
+    } else {
+        queue_preview_bundled(mut s, 3u8, vol)
+    }
+    s.preview_target = "reminder".clone()
+    s.preview_slot = slot.to_u64()
+}
+
+pub fn request_stop_audio(mut s: AppState) {
+    if s.sound_playing && !s.audio_preview {
+        s.status = "Wait for the active alert to finish.".clone()
+        return
+    }
+    stop_audio_intent(mut s)
+}
+
+pub fn toggle_completed(mut s: AppState, index: u64) {
+    if index >= 6u64 { return }
+    s.completed[index] = !s.completed[index]
+    let mask = today_mask(s)
+    nanoprayer.statistics.upsert(mut s.history, s.stats_date, mask)
+    s.stats_total = nanoprayer.statistics.mask_count(mask)
+    s.save_requested = true
+}
+
+pub fn history_for_period(s: AppState, start: nanoprayer.calendar.Date, end: nanoprayer.calendar.Date) -> nanoprayer.statistics.PeriodStats {
+    nanoprayer.statistics.period(s.history, start, end, s.stats_date, today_mask(s))
+}
+
+pub fn streaks(s: AppState) -> (u64, u64) {
+    nanoprayer.statistics.streaks(s.history, s.stats_date, today_mask(s))
+}
+
+pub fn today_due(s: AppState) -> [bool; 6] {
+    if s.day is .Some(d) {
+        nanoprayer.statistics.due_mask(d.times, s.now)
+    } else {
+        [false, false, false, false, false, false]
+    }
+}
+
+pub fn stats_detail(s: AppState, start: nanoprayer.calendar.Date, end: nanoprayer.calendar.Date) -> nanoprayer.statistics.PeriodDetail {
+    nanoprayer.statistics.detail(s.history, start, end, s.stats_date, today_mask(s), today_due(s))
+}
+
+pub fn stats_all_time_start(s: AppState) -> nanoprayer.calendar.Date {
+    let earliest = s.stats_date
+    for i in 0..s.history.len() {
+        if nanoprayer.calendar.day_number(s.history[i].date) < nanoprayer.calendar.day_number(earliest) {
+            earliest = s.history[i].date
+        }
+    }
+    earliest
+}
+
+pub fn stats_streaks_ext(s: AppState) -> (u64, u64) {
+    nanoprayer.statistics.streaks_ext(s.history, stats_all_time_start(s), s.stats_date, today_mask(s), today_due(s))
+}
+
+pub fn stats_total_logged(s: AppState) -> u64 {
+    let total = 0u64
+    let has_today = false
+    for i in 0..s.history.len() {
+        total += nanoprayer.statistics.mask_count(s.history[i].mask)
+        if s.history[i].date == s.stats_date { has_today = true }
+    }
+    if !has_today { total += nanoprayer.statistics.mask_count(today_mask(s)) }
+    total
+}
+
+// ---------------------------------------------------------------------------
+// Agenda draft editing
+// ---------------------------------------------------------------------------
+
+pub fn open_agenda_new(mut s: AppState, kind: u64) {
+    let today = s.stats_date
+    s.agenda_saved = false
+    s.pending_delete = -1i64
+    s.draft = AgendaDraft {
+        active: true
+        edit_index: -1i64
+        title: ""
+        kind: if kind == 1u64 { .Alarm } else { .Event }
+        calendar: .Gregorian
+        date_text: nanoprayer.agenda.format_iso(today)
+        time_text: "09:00"
+        timing: .Fixed
+        fajr_minutes: 30i64
+        recurrence: .Once
+        enabled: true
+        play_sound: kind == 1u64
+        sound_path: ""
+        error: ""
+    }
+}
+
+pub fn open_agenda_preset(mut s: AppState, index: u64) {
+    open_agenda_new(mut s, 1u64)
+    if index == 0u64 {
+        s.draft.title = "Suhoor".clone()
+        s.draft.timing = .BeforeFajr
+        s.draft.fajr_minutes = 30i64
+        s.draft.recurrence = .Daily
+        s.draft.play_sound = true
+    } else if index == 1u64 {
+        s.draft.title = "Daily Qur'an reading (Wird)".clone()
+        s.draft.time_text = "07:00".clone()
+        s.draft.recurrence = .Daily
+        s.draft.play_sound = true
+    } else {
+        s.draft.title = "Duha prayer".clone()
+        s.draft.time_text = "08:30".clone()
+        s.draft.recurrence = .Daily
+        s.draft.play_sound = true
+    }
+}
+
+pub fn open_agenda_edit(mut s: AppState, index: u64) {
+    if index >= s.agenda.len() { return }
+    let it = s.agenda[index]
+    s.agenda_saved = false
+    s.pending_delete = -1i64
+    s.confirm_clear_agenda = false
+    let time_text = if it.kind == .Event && it.time_minute < 0i64 {
+        "".clone()
+    } else {
+        nanoprayer.agenda.format_time(it.time_minute)
+    }
+    s.draft = AgendaDraft {
+        active: true
+        edit_index: index.to_i64()
+        title: it.title.clone()
+        kind: it.kind
+        calendar: it.calendar
+        date_text: nanoprayer.agenda.format_iso(nanoprayer.calendar.Date { year: it.year, month: it.month, day: it.day })
+        time_text
+        timing: it.timing
+        fajr_minutes: if it.fajr_offset < 0i64 { -it.fajr_offset } else { it.fajr_offset }
+        recurrence: it.recurrence
+        enabled: it.enabled
+        play_sound: it.play_sound
+        sound_path: it.sound_path.clone()
+        error: ""
+    }
+}
+
+pub fn fajr_offset_label(minutes: i64) -> str {
+    if minutes <= 0i64 {
+        "At Fajr".clone()
+    } else {
+        "${minutes} min before Fajr"
+    }
+}
+
+pub fn convert_draft_calendar(mut s: AppState) {
+    if !s.draft.active { return }
+    let date = nanoprayer.agenda.parse_date(s.draft.date_text)
+    if s.draft.calendar == .Hijri {
+        // Gregorian -> Hijri (display uses current Hijri offset).
+        if date is .Some(d) {
+            let h = nanoprayer.calendar.gregorian_to_hijri(nanoprayer.calendar.add_days(d, s.settings.hijri_offset))
+            s.draft.date_text = nanoprayer.agenda.format_iso(nanoprayer.calendar.Date { year: h.year, month: h.month, day: h.day })
+            s.draft.calendar = .Hijri
+            s.draft.error = ""
+        } else {
+            s.draft.calendar = .Gregorian
+            s.draft.error = "Enter a valid date as YYYY-MM-DD.".clone()
+        }
+    } else {
+        // Hijri -> Gregorian.
+        if date is .Some(d) {
+            let hijri = nanoprayer.calendar.HijriDate { year: d.year, month: d.month, day: d.day }
+            if d.year < 1i32 || d.month > 12u8 || d.day > 30u8 {
+                s.draft.calendar = .Hijri
+                s.draft.error = "Enter a valid Hijri date.".clone()
+                return
+            }
+            let nominal = nanoprayer.calendar.hijri_to_gregorian(hijri)
+            if nanoprayer.calendar.gregorian_to_hijri(nominal) != hijri {
+                s.draft.calendar = .Hijri
+                s.draft.error = "Enter a valid Hijri date.".clone()
+                return
+            }
+            let g = nanoprayer.calendar.add_days(nominal, -s.settings.hijri_offset)
+            s.draft.date_text = nanoprayer.agenda.format_iso(g)
+            s.draft.calendar = .Gregorian
+            s.draft.error = ""
+        } else {
+            s.draft.calendar = .Hijri
+            s.draft.error = "Enter a valid date as YYYY-MM-DD.".clone()
+        }
+    }
+}
+
+/// Validates `s.draft.date_text` for the current calendar BEFORE switching calendars.
+pub fn cycle_draft_calendar(mut s: AppState) {
+    if !s.draft.active { return }
+    let date = nanoprayer.agenda.parse_date(s.draft.date_text)
+    if s.draft.calendar == .Gregorian {
+        if date is .Some(d) {
+            let h = nanoprayer.calendar.gregorian_to_hijri(nanoprayer.calendar.add_days(d, s.settings.hijri_offset))
+            s.draft.date_text = nanoprayer.agenda.format_iso(nanoprayer.calendar.Date { year: h.year, month: h.month, day: h.day })
+            s.draft.calendar = .Hijri
+            s.draft.error = ""
+        } else {
+            s.draft.error = "Enter a valid date as YYYY-MM-DD.".clone()
+        }
+    } else {
+        if date is .Some(d) {
+            let hijri = nanoprayer.calendar.HijriDate { year: d.year, month: d.month, day: d.day }
+            if d.year < 1i32 || d.month > 12u8 || d.day > 30u8 {
+                s.draft.error = "Enter a valid Hijri date.".clone()
+                return
+            }
+            let nominal = nanoprayer.calendar.hijri_to_gregorian(hijri)
+            if nanoprayer.calendar.gregorian_to_hijri(nominal) != hijri {
+                s.draft.error = "Enter a valid Hijri date.".clone()
+                return
+            }
+            let g = nanoprayer.calendar.add_days(nominal, -s.settings.hijri_offset)
+            s.draft.date_text = nanoprayer.agenda.format_iso(g)
+            s.draft.calendar = .Gregorian
+            s.draft.error = ""
+        } else {
+            s.draft.error = "Enter a valid date as YYYY-MM-DD.".clone()
+        }
+    }
+}
+
+pub fn save_agenda_draft(mut s: AppState) {
+    if !s.draft.active { return }
+    let title_trim = s.draft.title.trim().clone()
+    if title_trim == "" {
+        s.draft.error = "Enter a title.".clone()
+        return
+    }
+    if title_trim.len() > 120u64 {
+        s.draft.error = "Use 120 characters or fewer.".clone()
+        return
+    }
+    let date = nanoprayer.agenda.parse_date(s.draft.date_text) ?? {
+        s.draft.error = "Enter a valid date as YYYY-MM-DD.".clone()
+        return
+    }
+    let year = date.year
+    let month = date.month
+    let day = date.day
+    if s.draft.calendar == .Hijri {
+        if year < 1i32 || year > 9999i32 || month < 1u8 || month > 12u8 || day < 1u8 || day > 30u8 {
+            s.draft.error = "Enter a valid Hijri date.".clone()
+            return
+        }
+        let hijri = nanoprayer.calendar.HijriDate { year, month, day }
+        let nominal = nanoprayer.calendar.hijri_to_gregorian(hijri)
+        if nanoprayer.calendar.gregorian_to_hijri(nominal) != hijri {
+            s.draft.error = "Enter a valid Hijri date.".clone()
+            return
+        }
+    }
+    let is_alarm = s.draft.kind == .Alarm
+    let timing = if is_alarm { s.draft.timing } else { nanoprayer.agenda.Timing.Fixed }
+    let time_minute = 0i64
+    let fajr_offset = 0i64
+    if is_alarm && timing == .BeforeFajr {
+        let mins = if s.draft.fajr_minutes < 0i64 { 0i64 } else if s.draft.fajr_minutes > 180i64 { 180i64 } else { s.draft.fajr_minutes }
+        fajr_offset = -mins
+    } else if !is_alarm && s.draft.time_text.trim() == "" {
+        time_minute = -1i64
+    } else {
+        time_minute = nanoprayer.agenda.parse_time(s.draft.time_text) ?? {
+            s.draft.error = "Enter a valid time as HH:MM.".clone()
+            return
+        }
+    }
+    let play_sound = is_alarm && s.draft.play_sound
+    let sound_path = if play_sound { s.draft.sound_path.trim().clone() } else { "".clone() }
+    if play_sound && sound_path != "" {
+        let low = sound_path.lower()
+        let absolute = (sound_path.len() >= 3u64 && sound_path.byte(1u64) == ':') || sound_path.starts_with("\\\\")
+        if !absolute || !(low.contains(".mp3") || low.contains(".wav")) {
+            s.draft.error = "Choose a local MP3 or WAV file.".clone()
+            return
+        }
+    }
+    let is_edit = s.draft.edit_index >= 0i64 && s.draft.edit_index.to_u64() < s.agenda.len()
+    let prev_done = if is_edit { s.agenda[s.draft.edit_index.to_u64()].done } else { false }
+    let id = if is_edit {
+        s.agenda[s.draft.edit_index.to_u64()].id
+    } else {
+        let max_id = 0u64
+        for i in 0..s.agenda.len() {
+            if s.agenda[i].id > max_id { max_id = s.agenda[i].id }
+        }
+        max_id + 1u64
+    }
+    let item = nanoprayer.agenda.Item {
+        id
+        title: title_trim
+        enabled: s.draft.enabled
+        done: prev_done
+        kind: s.draft.kind
+        calendar: s.draft.calendar
+        year
+        month
+        day
+        time_minute
+        timing
+        fajr_offset
+        recurrence: s.draft.recurrence
+        play_sound
+        sound: 0u8
+        sound_path
+    }
+    if s.draft.edit_index >= 0i64 && s.draft.edit_index.to_u64() < s.agenda.len() {
+        s.agenda[s.draft.edit_index.to_u64()] = item
+    } else {
+        s.agenda.push(item)
+    }
+    s.draft.active = false
+    s.draft.error = ""
+    s.agenda_saved = true
+    s.pending_delete = -1i64
+    s.save_requested = true
+}
+
+pub fn request_delete_agenda(mut s: AppState, index: u64) {
+    if index < s.agenda.len() {
+        s.pending_delete = index.to_i64()
+        s.agenda_saved = false
+    }
+}
+
+pub fn cancel_delete_agenda(mut s: AppState) {
+    s.pending_delete = -1i64
+}
+
+pub fn delete_agenda(mut s: AppState, index: u64) {
+    if index < s.agenda.len() {
+        let removed = try { let _it = s.agenda.remove(index)?; true } catch { _ => false }
+        let _ = removed
+        s.save_requested = true
+        if s.draft.edit_index == index.to_i64() {
+            s.draft.active = false
+        }
+    }
+}
+
+pub fn agenda_for_day_count(s: AppState, date: nanoprayer.calendar.Date) -> u64 {
+    nanoprayer.agenda.day_count(s.agenda, date, s.settings.hijri_offset)
+}
+
+pub fn next_accent(ix: u64) -> u64 {
+    (ix + 1u64) % 6u64
+}
+
+pub fn locator_hex(index: u64) -> str {
+    match index % 6u64 {
+        1u64 => "#31a9ad".clone(),
+        2u64 => "#d9943d".clone(),
+        3u64 => "#d97b92".clone(),
+        4u64 => "#9b7fe0".clone(),
+        5u64 => "#4f9dd9".clone(),
+        _ => "#7891df".clone(),
+    }
+}
+
+fn is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+/// Validates a 6-digit hex color (with or without leading `#`) and returns `#rrggbb`.
+pub fn normalize_hex(text: str) -> Option<str> {
+    let t = text.trim()
+    let start = if t.len() > 0u64 && t.byte(0u64) == '#' { 1u64 } else { 0u64 }
+    if t.len() - start != 6u64 { return .None }
+    for i in start..t.len() {
+        if !is_hex_digit(t.byte(i)) { return .None }
+    }
+    .Some("#${t[start..t.len()].lower()}")
+}
+
+pub fn set_accent_hex_draft(mut s: AppState, text: str) -> bool {
+    s.accent_hex_draft = text.clone()
+    if normalize_hex(text) is .Some(valid) {
+        s.accent_hex = valid
+        s.hex_error = "".clone()
+        true
+    } else {
+        s.hex_error = "Enter a 6-digit hex color like #7891df.".clone()
+        false
+    }
+}
+
+pub fn set_gradient_start_draft(mut s: AppState, text: str) -> bool {
+    s.gradient_start_draft = text.clone()
+    if normalize_hex(text) is .Some(valid) {
+        s.gradient_start = valid
+        s.hex_error = "".clone()
+        true
+    } else {
+        s.hex_error = "Enter a 6-digit hex color like #7891df.".clone()
+        false
+    }
+}
+
+pub fn set_gradient_end_draft(mut s: AppState, text: str) -> bool {
+    s.gradient_end_draft = text.clone()
+    if normalize_hex(text) is .Some(valid) {
+        s.gradient_end = valid
+        s.hex_error = "".clone()
+        true
+    } else {
+        s.hex_error = "Enter a 6-digit hex color like #a674c9.".clone()
+        false
+    }
+}
+
+pub fn validate_and_apply_hex(mut s: AppState) -> bool {
+    let a = normalize_hex(s.accent_hex_draft) ?? {
+        s.hex_error = "Accent color must be a 6-digit hex like #7891df.".clone()
+        return false
+    }
+    let gs = normalize_hex(s.gradient_start_draft) ?? {
+        s.hex_error = "Gradient start must be a 6-digit hex like #7891df.".clone()
+        return false
+    }
+    let ge = normalize_hex(s.gradient_end_draft) ?? {
+        s.hex_error = "Gradient end must be a 6-digit hex like #a674c9.".clone()
+        return false
+    }
+    s.accent_hex = a.clone()
+    s.accent_hex_draft = a
+    s.gradient_start = gs.clone()
+    s.gradient_start_draft = gs
+    s.gradient_end = ge.clone()
+    s.gradient_end_draft = ge
+    s.hex_error = "".clone()
+    true
+}
+
+/// Steps calendar month by `delta` (-1 or +1) clamped within 1900..2100,
+/// clamping `cal_selected` to the new month's last day instead of resetting to 1.
+pub fn calendar_step_month(mut s: AppState, delta: i32) -> bool {
+    if delta < 0i32 {
+        if s.cal_year <= 1900i32 && s.cal_month <= 1u8 { return false }
+        if s.cal_month == 1u8 { s.cal_month = 12u8; s.cal_year -= 1i32 }
+        else { s.cal_month -= 1u8 }
+    } else if delta > 0i32 {
+        if s.cal_year >= 2100i32 && s.cal_month >= 12u8 { return false }
+        if s.cal_month == 12u8 { s.cal_month = 1u8; s.cal_year += 1i32 }
+        else { s.cal_month += 1u8 }
+    } else {
+        return false
+    }
+    let max_day = nanoprayer.calendar.days_in_month(s.cal_year, s.cal_month)
+    if s.cal_selected > max_day { s.cal_selected = max_day }
+    if s.cal_selected < 1u8 { s.cal_selected = 1u8 }
+    true
+}
+
+pub fn open_reminder_for_slot(mut s: AppState, slot: u8) {
+    s.page = .Settings
+    s.settings_tab = 2u64
+    s.selected_reminder = if slot > 6u8 { 6u8 } else { slot }
+    s.location_picker = false
+    s.language_picker = false
+}
+
+pub fn apply_update_info(mut s: AppState, info: nanoprayer.app.net_parse.UpdateInfo) {
+    s.update_checking = false
+    s.update_checked = true
+    s.update_state = info.status.clone()
+    s.update_available = info.available
+    s.update_message = info.message.clone()
+    s.update_latest = info.latest_version.clone()
+    s.update_url = info.release_url.clone()
+    s.update_notes = info.release_notes.clone()
+    s.update_published = info.published_at.clone()
+    s.update_prerelease = info.is_prerelease
+}
+
+pub fn apply_update_error(mut s: AppState, msg: str) {
+    s.update_checking = false
+    s.update_checked = true
+    s.update_state = "error".clone()
+    s.update_available = false
+    s.update_message = msg.clone()
+    s.update_latest = ""
+    s.update_url = "https://github.com/mozayed007/Nano-Prayer/releases".clone()
+    s.update_notes = ""
+    s.update_published = ""
+    s.update_prerelease = false
+}
+
+pub fn apply_hijri_observed(mut s: AppState, obs: nanoprayer.app.net_parse.HijriObserved, today: nanoprayer.calendar.Date) -> bool {
+    let observed = nanoprayer.calendar.HijriDate { year: obs.year, month: obs.month, day: obs.day }
+    let off_opt = nanoprayer.calendar.suggest_offset_for_observed(today, observed)
+    if off_opt is .Some(off) {
+        s.settings.hijri_offset = off.to_i64()
+        s.hijri = nanoprayer.model.hijri_on(today, s.settings.hijri_offset)
+        s.hijri_align_status = "Aligned ${nanoprayer.agenda.format_iso(today)}: offset ${off} days, observed ${obs.year}-${obs.month}-${obs.day}."
+        s.save_requested = true
+        true
+    } else {
+        s.hijri_align_status = "Could not match observed Hijri ${obs.year}-${obs.month}-${obs.day} within +/-3 days."
+        false
+    }
+}
+
+pub fn apply_geo_info(mut s: AppState, info: nanoprayer.app.net_parse.GeoInfo) -> bool {
+    if info.city == "" || info.timezone == "" { return false }
+    let found: i64 = -1i64
+    for i in 0..s.cities.len() {
+        let c = s.cities[i]
+        if c.name.lower() == info.city.lower() && c.country.lower() == info.country.lower() {
+            found = i.to_i64()
+            break
+        }
+    }
+    let idx: u64 = if found >= 0i64 {
+        found.to_u64()
+    } else {
+        let c = nanoprayer.cities.City {
+            name: info.city.clone()
+            country: info.country.clone()
+            country_code: info.country_code.clone()
+            latitude: info.latitude
+            longitude: info.longitude
+            timezone: info.timezone.clone()
+        }
+        if s.custom_city_index >= 0i64 && s.custom_city_index.to_u64() < s.cities.len() {
+            let ci = s.custom_city_index.to_u64()
+            s.cities[ci] = c
+            ci
+        } else {
+            s.cities.push(c)
+            let ci = s.cities.len() - 1u64
+            s.custom_city_index = ci.to_i64()
+            ci
+        }
+    }
+    if !saved_contains(s, idx) { s.saved.push(idx) }
+    s.city_index = idx
+    s.search = ""
+    s.location_picker = false
+    s.geo_pending = false
+    s.geo_status = "Detected ${info.city}, ${info.country} (${info.timezone})"
+    s.save_requested = true
+    true
+}

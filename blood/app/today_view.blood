@@ -1,0 +1,644 @@
+/// The Today page: full-bleed illustrated sky hero and equal-height live timetable.
+namespace nanoprayer.app.today_view
+
+fn tr(lang: str, key: str) -> str {
+    let value = nanoprayer.app.i18n.tr(lang, key)
+    if value == "" { key.clone() } else { value }
+}
+
+fn tx(lang: str, key: str, fallback: str) -> str {
+    let value = nanoprayer.app.i18n.tr(lang, key)
+    if value == "" || value == key { fallback.clone() } else { value }
+}
+
+fn countdown_text(secs: i64) -> str {
+    if secs < 0i64 {
+        "--".clone()
+    } else if secs < 60i64 {
+        "<1m".clone()
+    } else {
+        nanoprayer.model.format_countdown(secs)
+    }
+}
+
+fn localized_long_date(lang: str, d: nanoprayer.calendar.Date) -> str {
+    let wd_idx = nanoprayer.calendar.weekday_mon0(d)
+    let wd = if lang == "en" {
+        nanoprayer.calendar.weekday_name_english(wd_idx)
+    } else {
+        nanoprayer.app.i18n.weekday_name(lang, wd_idx.to_u64())
+    }
+    let mon = nanoprayer.app.i18n.civil_month_name(lang, d.month)
+    "${wd}, ${mon} ${d.day}, ${d.year}"
+}
+
+fn prayer_by_index(i: u64) -> nanoprayer.prayer.Prayer {
+    match i {
+        0u64 => .Fajr, 1u64 => .Sunrise, 2u64 => .Dhuhr,
+        3u64 => .Asr, 4u64 => .Maghrib, _ => .Isha,
+    }
+}
+
+fn prayer_name(lang: str, p: nanoprayer.prayer.Prayer) -> str {
+    match p {
+        .Fajr => tr(lang, "prayerFajr"),
+        .Sunrise => tr(lang, "prayerSunrise"),
+        .Dhuhr => tr(lang, "prayerDhuhr"),
+        .Asr => tr(lang, "prayerAsr"),
+        .Maghrib => tr(lang, "prayerMaghrib"),
+        .Isha => tr(lang, "prayerIsha"),
+    }
+}
+
+fn explore_icon(mut v: ui.View<nanoprayer.app.Msg>, ink: ui.Color) {
+    v.canvas("explore-icon", ui.Size { w: 15.0, h: 15.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(2.0, 10.2), ui.canvas.Pt.new(13.0, 10.2), st)
+        c.line(ui.canvas.Pt.new(4.0, 12.6), ui.canvas.Pt.new(11.0, 12.6), st)
+        c.arc(ui.canvas.Pt.new(7.5, 9.2), 3.1, 3.141_59, 6.283_18, st)
+        c.line(ui.canvas.Pt.new(7.5, 2.2), ui.canvas.Pt.new(7.5, 4.0), st)
+        c.line(ui.canvas.Pt.new(3.2, 4.4), ui.canvas.Pt.new(4.4, 5.6), st)
+        c.line(ui.canvas.Pt.new(11.8, 4.4), ui.canvas.Pt.new(10.6, 5.6), st)
+    }
+}
+
+fn live_reset_icon(mut v: ui.View<nanoprayer.app.Msg>, ink: ui.Color) {
+    v.canvas("live-icon", ui.Size { w: 14.0, h: 14.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+        c.arc(ui.canvas.Pt.new(7.0, 7.0), 4.6, -2.5, 2.3, st)
+        c.line(ui.canvas.Pt.new(2.5, 3.2), ui.canvas.Pt.new(2.5, 6.4), st)
+        c.line(ui.canvas.Pt.new(2.5, 6.4), ui.canvas.Pt.new(5.6, 6.4), st)
+    }
+}
+
+fn timer_icon(mut v: ui.View<nanoprayer.app.Msg>, ink: ui.Color) {
+    v.canvas("timer-icon", ui.Size { w: 15.0, h: 15.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+        c.arc(ui.canvas.Pt.new(7.5, 8.2), 5.0, 0.0, 6.283_185, st)
+        c.line(ui.canvas.Pt.new(7.5, 5.2), ui.canvas.Pt.new(7.5, 8.2), st)
+        c.line(ui.canvas.Pt.new(7.5, 8.2), ui.canvas.Pt.new(9.6, 9.6), st)
+        c.line(ui.canvas.Pt.new(6.0, 1.8), ui.canvas.Pt.new(9.0, 1.8), st)
+    }
+}
+
+fn pin_icon(mut v: ui.View<nanoprayer.app.Msg>, ink: ui.Color) {
+    v.canvas("pin-icon", ui.Size { w: 14.0, h: 14.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+        c.arc(ui.canvas.Pt.new(7.0, 5.6), 3.8, 2.75, 6.68, st)
+        c.line(ui.canvas.Pt.new(3.4, 7.1), ui.canvas.Pt.new(7.0, 12.2), st)
+        c.line(ui.canvas.Pt.new(10.6, 7.1), ui.canvas.Pt.new(7.0, 12.2), st)
+        c.arc(ui.canvas.Pt.new(7.0, 5.6), 1.3, 0.0, 6.283_185, st)
+    }
+}
+
+fn calendar_mini_icon(mut v: ui.View<nanoprayer.app.Msg>, ink: ui.Color) {
+    v.canvas("vm-cal-icon", ui.Size { w: 15.0, h: 15.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.35, ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(2.6, 4.2), ui.canvas.Pt.new(12.4, 4.2), st)
+        c.line(ui.canvas.Pt.new(12.4, 4.2), ui.canvas.Pt.new(12.4, 12.8), st)
+        c.line(ui.canvas.Pt.new(12.4, 12.8), ui.canvas.Pt.new(2.6, 12.8), st)
+        c.line(ui.canvas.Pt.new(2.6, 12.8), ui.canvas.Pt.new(2.6, 4.2), st)
+        c.line(ui.canvas.Pt.new(5.2, 2.2), ui.canvas.Pt.new(5.2, 4.8), st)
+        c.line(ui.canvas.Pt.new(9.8, 2.2), ui.canvas.Pt.new(9.8, 4.8), st)
+        c.line(ui.canvas.Pt.new(2.8, 7.2), ui.canvas.Pt.new(12.2, 7.2), st)
+    }
+}
+
+fn mini_qibla_compass(mut v: ui.View<nanoprayer.app.Msg>, degrees: f64, pal: nanoprayer.app.widgets.Palette) {
+    v.stack("mini-compass-wrap", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+        v.canvas("mini-compass", ui.Size { w: 28.0, h: 28.0 }) { mut c, _ =>
+            let cx: f32 = 14.0
+            let cy: f32 = 14.0
+            c.arc(ui.canvas.Pt.new(cx, cy), 11.5, 0.0, 6.283_185, ui.canvas.StrokeStyle { width: 1.15, ink: pal.border, caps: ui.CAP_ROUND })
+            let ang = (degrees.to_f32() - 90.0) * 3.141_592 / 180.0
+            let tipx = cx + 8.0 * ang.cos()
+            let tipy = cy + 8.0 * ang.sin()
+            let tailx = cx - 4.8 * ang.cos()
+            let taily = cy - 4.8 * ang.sin()
+            let perpx = -ang.sin() * 2.1
+            let perpy = ang.cos() * 2.1
+            c.tri_solid(
+                ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(tipx, tipy), ui.canvas.Pt.new(cx + perpx, cy + perpy),
+                pal.accent, 8u32 | 32u32,
+            )
+            c.tri_solid(
+                ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(cx - perpx, cy - perpy), ui.canvas.Pt.new(tipx, tipy),
+                pal.accent, 8u32 | 32u32,
+            )
+            c.tri_solid(
+                ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(cx + perpx * 0.7, cy + perpy * 0.7), ui.canvas.Pt.new(tailx, taily),
+                pal.muted.with_alpha(0.55), 8u32 | 32u32,
+            )
+            c.tri_solid(
+                ui.canvas.Pt.new(cx, cy), ui.canvas.Pt.new(tailx, taily), ui.canvas.Pt.new(cx - perpx * 0.7, cy - perpy * 0.7),
+                pal.muted.with_alpha(0.55), 8u32 | 32u32,
+            )
+        }
+        let n_st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+        v.row("mini-n", ui.Box { w: .Fill, h: .Hug, justify: .Center, style: n_st }, |mut v| {
+            v.decorative()
+            v.text("n", "N", v.style(ui.Style {
+                font: ui.Font.sized(6.5, ui.FACE_BOLD), color: .Some(pal.gold)
+            }))
+        })
+    }
+}
+
+fn event_label(lang: str, kind: u8) -> str {
+    match kind {
+        1u8 => tx(lang, "cal_sunrise", "Sunrise"),
+        2u8 => tx(lang, "cal_dawn", "Dawn"),
+        3u8 => tx(lang, "cal_solarNoon", "Solar noon"),
+        4u8 => tx(lang, "cal_sunset", "Sunset"),
+        5u8 => tx(lang, "cal_dusk", "Dusk"),
+        _ => tx(lang, "cal_night", "Night"),
+    }
+}
+
+fn ev_key(kind: u8) -> str {
+    match kind {
+        1u8 => "ev-sunrise", 2u8 => "ev-dawn", 3u8 => "ev-noon", 4u8 => "ev-sunset", 5u8 => "ev-dusk", _ => "ev-night",
+    }
+}
+
+fn nearest_event_index(events: Vec<nanoprayer.sky.SkyEvent>, minute: i64) -> i64 {
+    let best_ix: i64 = -1i64
+    let best_dist: i64 = 10_000i64
+    for i in 0u64..events.len() {
+        let d = (events[i].minute - minute).abs()
+        if d < best_dist {
+            best_dist = d
+            best_ix = i.to_i64()
+        }
+    }
+    if best_dist <= 25i64 { best_ix } else { -1i64 }
+}
+
+fn hero_card(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    day: nanoprayer.today.DayTimes,
+    pal: nanoprayer.app.widgets.Palette,
+    hero_w: f32,
+) {
+    let city = nanoprayer.app.active_city(s)
+    let zone = city.timezone
+    let data = if s.sky_preview {
+        nanoprayer.sky.sky_at(s.preview_minute * 60i64, city.latitude, city.longitude)
+    } else if s.sky is .Some(d) {
+        d
+    } else {
+        nanoprayer.sky.sky_at(s.now, city.latitude, city.longitude)
+    }
+
+    let base_surf = nanoprayer.app.widgets.surface_style(pal, 20.0)
+    let card_st = v.style(ui.Style { clip_children: true, ..base_surf })
+
+    v.col("hero-card", ui.Box { w: .Fixed { pt: hero_w }, h: .Fill, gap: 0.0, style: card_st }) { mut v =>
+        // Full-bleed sky hero stack
+        let sky_box_st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x1c2b54u32, 1.0))
+            clip_children: true
+        })
+        v.stack("hero-sky-wrap", ui.Box { w: .Fill, h: .Fill, style: sky_box_st }) { mut v =>
+            nanoprayer.app.skyview.sky_canvas(mut v, "hero-sky", data, hero_w, 0.0)
+
+            // Tasteful np-gradient-panel tint overlay when custom gradient is enabled
+            if s.gradient {
+                let gs = ui.Color.from_rgb(nanoprayer.app.widgets.parse_hex_color(s.gradient_start, 0x7891dfu32), 0.18)
+                let ge = ui.Color.from_rgb(nanoprayer.app.widgets.parse_hex_color(s.gradient_end, 0xa674c9u32), 0.18)
+                let tint_st = v.style(ui.Style {
+                    gradient: .Some(ui.Gradient { from: gs, to: ge, vertical: true })
+                })
+                v.col("sky-grad-tint", ui.Box { w: .Fill, h: .Fill, style: tint_st }, |mut v| { v.decorative() })
+            }
+
+            // Frosted overlay typography directly over the full-bleed sky
+            let ov_pad = ui.Insets { left: 24.0, top: 22.0, right: 22.0, bottom: 16.0 }
+            let ov_st = v.style(ui.Style { pad: ov_pad })
+            if s.sky_preview {
+                let minute = s.preview_minute
+                let ts = minute * 60i64
+                let clock = nanoprayer.model.format_clock_at(ts, zone, s.clock)
+                let moon_name = nanoprayer.app.i18n.calendar_day_label(s.language, nanoprayer.model.moon_phase_name(ts))
+                let moon_pct = (nanoprayer.model.moon_fraction(ts) * 100.0).round().to_i64()
+
+                v.col("pv-overlay", ui.Box { w: .Fill, h: .Fill, gap: 6.0, style: ov_st }) { mut v =>
+                    v.row("pv-top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                        v.text("pv-heading", tx(s.language, "cal_skyPreview", "Sky preview"), v.style(ui.Style {
+                            font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
+                            color: .Some(ui.Color.from_rgb(0xecedffu32, 1.0))
+                        }))
+                        v.space()
+                        let btn_st = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(0x101837u32, 0.42))
+                            hover_bg: .Some(ui.Color.from_rgb(0x101837u32, 0.72))
+                            border_w: 1.0
+                            border: .Some(ui.Color.from_rgb(0xffffffu32, 0.34))
+                            corners: .Capsule
+                            pad: ui.Insets.xy(12.0, 6.0)
+                        })
+                        v.row("sky-live-btn", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0, style: btn_st }, |mut v| {
+                            v.on_click(nanoprayer.app.Msg.CloseSky)
+                            live_reset_icon(mut v, ui.Color.from_rgb(0xffffffu32, 1.0))
+                            v.text("t", tx(s.language, "cal_live", "Back to live"), v.style(ui.Style {
+                                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                                color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                            }))
+                        })
+                    })
+
+                    v.text("pv-time", clock, v.style(ui.Style {
+                        font: ui.Font.sized(46.0, ui.FACE_BOLD)
+                        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                    }))
+
+                    v.row("pv-details", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                        v.text("pv-city", "${city.name}, ${city.country}", v.style(ui.Style {
+                            font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+                            color: .Some(ui.Color.from_rgb(0xf2f4ffu32, 0.95))
+                        }))
+                        v.space()
+                        v.text("pv-moon", "${moon_name} ${moon_pct}%", v.style(ui.Style {
+                            font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                            color: .Some(ui.Color.from_rgb(0xe8ecffu32, 0.92))
+                        }))
+                    })
+
+                    v.space()
+                }
+            } else {
+                let next_name = if day.next is .Some(p) { prayer_name(s.language, p) } else { tr(s.language, "unavailable") }
+                let next_clock = if day.next_time is .Some(t) {
+                    nanoprayer.model.format_clock_at(t, zone, s.clock)
+                } else {
+                    "--:--".clone()
+                }
+                let secs = if day.next_time is .Some(t) { t - s.now } else { -1i64 }
+                let cd = countdown_text(secs)
+
+                v.col("live-overlay", ui.Box { w: .Fill, h: .Fill, gap: 4.0, style: ov_st }) { mut v =>
+                    v.row("next-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                        v.text("next-cap", tr(s.language, "nextPrayer"), v.style(ui.Style {
+                            font: ui.Font.sized(15.0, ui.FACE_MEDIUM)
+                            color: .Some(ui.Color.from_rgb(0xecedffu32, 0.95))
+                        }))
+                        v.space()
+                        let btn_st = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(0x101837u32, 0.40))
+                            hover_bg: .Some(ui.Color.from_rgb(0x101837u32, 0.72))
+                            border_w: 1.0
+                            border: .Some(ui.Color.from_rgb(0xffffffu32, 0.34))
+                            corners: .Capsule
+                            pad: ui.Insets.xy(12.0, 6.0)
+                        })
+                        v.row("sky-explore-btn", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0, style: btn_st }, |mut v| {
+                            v.on_click(nanoprayer.app.Msg.ToggleSky)
+                            explore_icon(mut v, ui.Color.from_rgb(0xffffffu32, 1.0))
+                            v.text("t", tx(s.language, "cal_exploreSky", "Explore sky"), v.style(ui.Style {
+                                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                                color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                            }))
+                        })
+                    })
+
+                    v.text("next-name", next_name, v.style(ui.Style {
+                        font: ui.Font.sized(50.0, ui.FACE_BOLD)
+                        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                    }))
+
+                    v.text("next-time", next_clock, v.style(ui.Style {
+                        font: ui.Font.sized(28.0, ui.FACE_MEDIUM)
+                        color: .Some(ui.Color.from_rgb(0xffffffu32, 0.96))
+                    }))
+
+                    v.col("cd-gap", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 8.0 } }, |mut v| { v.decorative() })
+
+                    let pill_st = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(0x131b41u32, 0.45))
+                        border_w: 1.0
+                        border: .Some(ui.Color.from_rgb(0xffffffu32, 0.24))
+                        corners: .Capsule
+                        pad: ui.Insets.xy(13.0, 6.0)
+                    })
+                    v.row("count-pill", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0, style: pill_st }, |mut v| {
+                        timer_icon(mut v, ui.Color.from_rgb(0xffffffu32, 0.95))
+                        v.text("cd", cd, v.style(ui.Style {
+                            font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+                            color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                        }))
+                    })
+
+                    v.space()
+                }
+            }
+        }
+
+        // Bottom section: either Sky Preview controls OR calm 3-column Hero Footer
+        let foot_pad = if s.sky_preview {
+            ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 14.0 }
+        } else {
+            ui.Insets { left: 18.0, top: 13.0, right: 18.0, bottom: 13.0 }
+        }
+        let foot_st = if s.gradient {
+            let gs = ui.Color.from_rgb(nanoprayer.app.widgets.parse_hex_color(s.gradient_start, 0x7891dfu32), 1.0)
+            let ge = ui.Color.from_rgb(nanoprayer.app.widgets.parse_hex_color(s.gradient_end, 0xa674c9u32), 1.0)
+            v.style(ui.Style {
+                gradient: .Some(ui.Gradient {
+                    from: ui.Color.mix_srgb(pal.surface, gs, 0.14)
+                    to: ui.Color.mix_srgb(pal.surface, ge, 0.14)
+                    vertical: false
+                })
+                pad: foot_pad
+            })
+        } else {
+            v.style(ui.Style {
+                bg: .Some(pal.surface)
+                pad: foot_pad
+            })
+        }
+
+        if s.sky_preview {
+            let date = nanoprayer.zone.local_date(zone, s.now)
+            let first = nanoprayer.calendar.day_number(date) * 1440i64
+            let last = first + 1439i64
+            let geo = nanoprayer.astro.Geo { lat: city.latitude, lng: city.longitude }
+            let events = nanoprayer.sky.day_events(zone, s.now, geo)
+            let active_ix = nearest_event_index(events, s.preview_minute)
+
+            let slider_w = (hero_w - 32.0).max(220.0)
+            v.col("pv-controls", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: foot_st }) { mut v =>
+                nanoprayer.app.skyview.sky_timeline_slider(
+                    mut v, "sky-slider", tx(s.language, "cal_skyPreview", "Sky preview"),
+                    s.preview_minute, first, last, city.latitude, city.longitude, slider_w, pal,
+                    |m: i64| -> nanoprayer.app.Msg { nanoprayer.app.Msg.SkyMinute { minute: m } },
+                )
+
+                v.row("pv-events", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    for i in 0u64..events.len() {
+                        let ev = events[i]
+                        let active = i.to_i64() == active_ix
+                        let ev_st = v.style(ui.Style {
+                            bg: if active { .Some(pal.raised) } else { .None }
+                            hover_bg: if active { .Some(pal.raised) } else { .Some(pal.raised.with_alpha(0.60)) }
+                            border_w: if active { 1.0 } else { 0.0 }
+                            border: if active { .Some(pal.accent_border.with_alpha(0.45)) } else { .None }
+                            radius: 9.0
+                            corners: .Squircle
+                            pad: ui.Insets.xy(5.0, 6.0)
+                        })
+                        v.col(ev_key(ev.kind), ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center, style: ev_st }) { mut v =>
+                            v.on_click(nanoprayer.app.Msg.SkyMinute { minute: ev.minute })
+                            v.text("n", event_label(s.language, ev.kind), v.style(ui.Style {
+                                font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+                                color: .Some(if active { pal.accent } else { pal.text })
+                            }))
+                            v.text("t", nanoprayer.model.format_clock_at(ev.minute * 60i64, zone, s.clock), v.style(ui.Style {
+                                font: ui.Font.sized(9.5, ui.FACE_REGULAR)
+                                color: .Some(if active { pal.accent } else { pal.muted })
+                            }))
+                        }
+                    }
+                })
+            }
+        } else {
+            let q = nanoprayer.qibla.qibla(city.latitude, city.longitude)
+            nanoprayer.app.widgets.divider(mut v, "hero-foot-div", pal)
+            v.row("hero-meta", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: foot_st }) { mut v =>
+                // Column 1: Clickable Prayer location
+                let loc_btn_st = v.style(ui.Style {
+                    hover_bg: .Some(pal.raised)
+                    radius: 8.0
+                    pad: ui.Insets.xy(4.0, 3.0)
+                })
+                v.col("meta-loc", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: loc_btn_st }, |mut v| {
+                    v.on_click(nanoprayer.app.Msg.OpenLocationSettings)
+                    v.text("cap", tr(s.language, "prayerLocation"), v.style(ui.Style {
+                        font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(pal.muted)
+                    }))
+                    v.row("loc-val", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                        pin_icon(mut v, pal.accent)
+                        v.text("v", "${city.name}, ${city.country}", v.style(ui.Style {
+                            font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                        }))
+                    })
+                })
+
+                // Column 2: Compact Qibla readout + mini compass
+                v.row("meta-qibla", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }, |mut v| {
+                    mini_qibla_compass(mut v, q.degrees_from_north, pal)
+                    v.col("q-txt", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, |mut v| {
+                        v.text("cap", tr(s.language, "qibla"), v.style(ui.Style {
+                            font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(pal.muted)
+                        }))
+                        v.text("v", "${q.degrees_from_north.round().to_i64()}° ${q.cardinal} · ${q.distance_km.round().to_i64()} km", v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                        }))
+                    })
+                })
+
+                // Column 3: Local time
+                v.col("meta-clock", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .End }, |mut v| {
+                    v.text("cap", tr(s.language, "localTime"), v.style(ui.Style {
+                        font: ui.Font.sized(10.0, ui.FACE_REGULAR), color: .Some(pal.muted)
+                    }))
+                    v.text("v", nanoprayer.model.format_clock_at(s.now, zone, s.clock), v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                    }))
+                })
+            }
+        }
+    }
+}
+
+fn timetable(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    day: nanoprayer.today.DayTimes,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let zone = nanoprayer.app.active_zone(s)
+    let base_surf = nanoprayer.app.widgets.surface_style(pal, 20.0)
+    let card_st = v.style(ui.Style {
+        pad: ui.Insets { left: 14.0, top: 16.0, right: 14.0, bottom: 14.0 }
+        ..base_surf
+    })
+
+    v.col("timetable", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: card_st }) { mut v =>
+        let head_st = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 2.0, right: 8.0, bottom: 14.0 } })
+        v.row("tt-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: head_st }, |mut v| {
+            v.text("title", tx(s.language, "prayerTimetable", "Prayer timetable"), v.style(ui.Style {
+                font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(pal.text)
+            }))
+            v.space()
+            let vm_st = v.style(ui.Style {
+                hover_bg: .Some(pal.raised)
+                radius: 8.0
+                pad: ui.Insets.xy(8.0, 4.0)
+            })
+            v.row("tt-month", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0, style: vm_st }, |mut v| {
+                v.on_click(nanoprayer.app.Msg.Go { page: .Calendar })
+                v.text("t", tx(s.language, "viewMonth", "View month"), v.style(ui.Style {
+                    font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(pal.accent)
+                }))
+                calendar_mini_icon(mut v, pal.accent)
+            })
+        })
+
+        let prev_was_next = false
+        for i in 0..6u64 {
+            let p = prayer_by_index(i)
+            let t = day.times[i]
+            // Match upcoming next prayer even across midnight (Fajr after Isha)
+            let is_next = day.next is .Some(np) && np == p
+            let is_current = !is_next && day.current is .Some(cp) && cp == p && day.current_listed
+            let slot = i.to_u8()
+
+            // Suppress 1px hairlines immediately above and below the .next pill
+            if i > 0u64 && !is_next && !prev_was_next {
+                let div_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+                v.col("tt-div-wrap-${i}", ui.Box { w: .Fill, h: .Hug, style: div_pad }, |mut v| {
+                    nanoprayer.app.widgets.divider(mut v, "tt-div-${i}", pal)
+                })
+            }
+            prev_was_next = is_next
+
+            let row_st = v.style(ui.Style {
+                bg: if is_next { .Some(pal.accent_soft) } else { .None }
+                hover_bg: if is_next { .Some(pal.accent_soft) } else { .Some(pal.raised) }
+                hover_border: if is_next { .Some(pal.accent_border) } else { .None }
+                border_w: if is_next { 1.0 } else { 0.0 }
+                border: if is_next { .Some(pal.accent_border.with_alpha(0.38)) } else { .None }
+                radius: 13.0
+                corners: .Squircle
+                pad: ui.Insets.xy(12.0, 0.0)
+            })
+            v.row(nanoprayer.prayer.Prayer.key(p), ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 11.0, style: row_st }) { mut v =>
+                v.on_click(nanoprayer.app.Msg.OpenReminder { slot })
+                let ink = if is_next || is_current { pal.accent } else { pal.muted }
+                nanoprayer.app.widgets.prayer_icon(mut v, "icon", p, ink)
+                v.text("name", prayer_name(s.language, p), v.style(ui.Style {
+                    font: ui.Font.sized(14.5, if is_next || is_current { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                    color: .Some(if is_next { pal.accent } else { pal.text })
+                }))
+                if is_next {
+                    let tag_st = v.style(ui.Style {
+                        bg: .Some(pal.accent)
+                        radius: 6.0
+                        corners: .Squircle
+                        pad: ui.Insets.xy(8.0, 3.0)
+                    })
+                    v.row("tag", ui.Box { w: .Hug, h: .Hug, style: tag_st }, |mut v| {
+                        v.text("t", tr(s.language, "next"), v.style(ui.Style {
+                            font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(pal.on_accent)
+                        }))
+                    })
+                } else if is_current {
+                    v.text("tag", tr(s.language, "current"), v.style(ui.Style {
+                        font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+                    }))
+                }
+                v.space()
+                v.text("time", nanoprayer.model.format_hm_clock(zone, t, s.clock), v.style(ui.Style {
+                    font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
+                    color: .Some(if is_next { pal.accent } else { pal.text })
+                }))
+                nanoprayer.app.widgets.chevron_right(mut v, "chev", if is_next { pal.accent } else { pal.muted })
+            }
+        }
+
+        if s.qiyam is .Some(q) {
+            if !prev_was_next {
+                let div_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+                v.col("qiyam-div-wrap", ui.Box { w: .Fill, h: .Hug, style: div_pad }, |mut v| {
+                    nanoprayer.app.widgets.divider(mut v, "qiyam-div", pal)
+                })
+            }
+            let q_st = v.style(ui.Style {
+                hover_bg: .Some(pal.raised)
+                radius: 13.0
+                corners: .Squircle
+                pad: ui.Insets.xy(12.0, 0.0)
+            })
+            v.row("qiyam", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 11.0, style: q_st }, |mut v| {
+                v.on_click(nanoprayer.app.Msg.OpenReminder { slot: 6u8 })
+                nanoprayer.app.widgets.qiyam_icon(mut v, "q-icon", pal.muted)
+                v.text("qtitle", tr(s.language, "qiyam"), v.style(ui.Style {
+                    font: ui.Font.sized(14.5, ui.FACE_MEDIUM), color: .Some(pal.text)
+                }))
+                v.space()
+                v.col("qtime-col", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .End }, |mut v| {
+                    v.text("qtime", nanoprayer.model.format_clock_at(q.start_utc, zone, s.clock), v.style(ui.Style {
+                        font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                    }))
+                    v.text("qsub", "${tr(s.language, "endsAtFajr")} ${nanoprayer.model.format_clock_at(q.end_utc, zone, s.clock)}", v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(pal.muted)
+                    }))
+                })
+                nanoprayer.app.widgets.chevron_right(mut v, "qchev", pal.muted)
+            })
+        }
+    }
+}
+
+pub fn draw(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let city = nanoprayer.app.active_city(s)
+    let today_date = if s.day is .Some(d) { d.date } else { nanoprayer.zone.local_date(city.timezone, s.now) }
+    v.col("today-page", ui.Box { w: .Fill, h: .Fill, gap: 18.0 }, |mut v| {
+        // Header: Left bold Today + full weekday Gregorian date; Right 3 stacked lines
+        v.row("today-header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, |mut v| {
+            v.col("head-left", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                v.text("h1", tr(s.language, "today"), v.style(ui.Style {
+                    font: ui.Font.sized(32.0, ui.FACE_BOLD), color: .Some(pal.text)
+                }))
+                v.text("date", localized_long_date(s.language, today_date), v.style(ui.Style {
+                    font: ui.Font.sized(14.0, ui.FACE_REGULAR), color: .Some(pal.muted)
+                }))
+            })
+            v.col("head-right", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .End }, |mut v| {
+                if s.settings.show_hijri {
+                    if s.language != "ar" || !s.settings.show_arabic {
+                        v.text("h-en", nanoprayer.model.hijri_english(s.hijri), v.style(ui.Style {
+                            font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                        }))
+                    }
+                    if s.settings.show_arabic {
+                        let ar_visual = nanoprayer.app.widgets.shape_arabic_visual(nanoprayer.model.hijri_arabic(s.hijri))
+                        v.text("h-ar", ar_visual, v.style(ui.Style {
+                            font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(pal.text)
+                        }))
+                    }
+                }
+                v.row("moon-row", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    nanoprayer.app.widgets.moon_phase_icon(mut v, "moon-icon", nanoprayer.model.moon_fraction(s.now), pal.muted)
+                    v.text("phase", nanoprayer.app.i18n.calendar_day_label(s.language, nanoprayer.model.moon_phase_name(s.now)), v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(pal.muted)
+                    }))
+                })
+            })
+        })
+
+        if s.day is .Some(day) {
+            // Equal-height 2-card row filling available height (capped at 620pt)
+            // so both Hero sky and Timetable stretch cleanly like sky-preview.png.
+            let vw = v.width()
+            let grid_w = if vw > 260.0 { vw - 252.0 } else { 700.0 }
+            let hero_w = ((grid_w - 18.0) * (1.05 / 2.05)).max(260.0)
+            v.row("today-grid", ui.Box { w: .Fill, h: .Fill, max_h: 620.0, gap: 18.0 }, |mut v| {
+                hero_card(mut v, s, day, pal, hero_w)
+                timetable(mut v, s, day, pal)
+            })
+        } else {
+            let base_surf = nanoprayer.app.widgets.surface_style(pal, 16.0)
+            let st = v.style(ui.Style { pad: ui.Insets.all(24.0), ..base_surf })
+            v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: st }, |mut v| {
+                v.text("t", tr(s.language, "unavailable"), v.style(ui.Style {
+                    font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                }))
+                v.text("d", "The sun does not cross the horizon at this latitude today. Choose another location or try a date outside the polar season.", v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+                }))
+            })
+        }
+    })
+}

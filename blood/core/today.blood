@@ -1,0 +1,310 @@
+/// Core prayer-day calculations: today's timetable, countdowns, and Qiyam.
+///
+/// This mirrors NanoPrayer's Rust `PrayerCalculator::calculate_today_at` and
+/// `qiyam_on`, including adjacent-day lookup across midnight and date-line
+/// alignment for civil days.
+namespace nanoprayer.today
+
+@derive(Copy, Show)
+pub struct QiyamWindow {
+    pub start_utc: i64
+    pub end_utc: i64
+}
+
+@derive(Copy, Show)
+pub struct DayTimes {
+    pub date: nanoprayer.calendar.Date
+    pub times: [i64; 6]
+    pub passed: [bool; 6]
+    pub current: Option<nanoprayer.prayer.Prayer>
+    pub current_listed: bool
+    pub next: Option<nanoprayer.prayer.Prayer>
+    pub next_time: Option<i64>
+    pub next_listed: bool
+    pub seconds_to_next: Option<i64>
+    pub minutes_to_next: Option<i64>
+}
+
+pub fn DayTimes.time(d: DayTimes, p: nanoprayer.prayer.Prayer) -> i64 {
+    d.times[p.index()]
+}
+
+pub fn DayTimes.passed_p(d: DayTimes, p: nanoprayer.prayer.Prayer) -> bool {
+    d.passed[p.index()]
+}
+
+fn adjusted_time(
+    s: nanoprayer.prayer.RawSchedule,
+    p: nanoprayer.prayer.Prayer,
+    adj: nanoprayer.prayer.Adjustments,
+) -> i64 {
+    s.time(p) + adj.get(p) * 60i64
+}
+
+/// Schedule aligned to the civil date in the zone. Mirrors the Rust calculator's
+/// Pacific/Apia date-line correction.
+pub fn schedule_for_date(
+    zone: str,
+    date: nanoprayer.calendar.Date,
+    geo: nanoprayer.astro.Geo,
+    opts: nanoprayer.prayer.Options,
+) -> Option<nanoprayer.prayer.RawSchedule> {
+    let s = nanoprayer.prayer.raw_schedule(date, geo, opts)?
+    let off_now = nanoprayer.zone.offset_at(zone, s.dhuhr)
+    let solar_day = nanoprayer.calendar.civil_date_at(s.dhuhr, off_now)
+    if solar_day == date {
+        .Some(s)
+    } else {
+        let shift = nanoprayer.calendar.day_number(solar_day) - nanoprayer.calendar.day_number(date)
+        let anchor = nanoprayer.calendar.add_days(date, -shift)
+        nanoprayer.prayer.raw_schedule(anchor, geo, opts)
+    }
+}
+
+fn find_next_unpassed(times: [i64; 6], now: i64) -> (Option<nanoprayer.prayer.Prayer>, Option<i64>) {
+    let found_p: Option<nanoprayer.prayer.Prayer> = .None
+    let found_t: Option<i64> = .None
+    for i in 0u64..6u64 {
+        if times[i] > now {
+            if found_t is .None {
+                found_p = .Some(prayer_at(i))
+                found_t = .Some(times[i])
+            } else if found_t is .Some(t) {
+                if times[i] < t {
+                    found_p = .Some(prayer_at(i))
+                    found_t = .Some(times[i])
+                }
+            }
+        }
+    }
+    (found_p, found_t)
+}
+
+fn find_max_passed(times: [i64; 6], passed: [bool; 6]) -> (Option<nanoprayer.prayer.Prayer>, Option<i64>) {
+    let found_p: Option<nanoprayer.prayer.Prayer> = .None
+    let found_t: Option<i64> = .None
+    for i in 0u64..6u64 {
+        if passed[i] {
+            if found_t is .None {
+                found_p = .Some(prayer_at(i))
+                found_t = .Some(times[i])
+            } else if found_t is .Some(t) {
+                if times[i] >= t {
+                    found_p = .Some(prayer_at(i))
+                    found_t = .Some(times[i])
+                }
+            }
+        }
+    }
+    (found_p, found_t)
+}
+
+fn prayer_at(i: u64) -> nanoprayer.prayer.Prayer {
+    match i {
+        0u64 => .Fajr, 1u64 => .Sunrise, 2u64 => .Dhuhr,
+        3u64 => .Asr, 4u64 => .Maghrib, _ => .Isha,
+    }
+}
+
+fn make_listed_flags(
+    times: [i64; 6],
+    passed: [bool; 6],
+    current: Option<nanoprayer.prayer.Prayer>,
+    next: Option<nanoprayer.prayer.Prayer>,
+    next_time: Option<i64>,
+) -> (bool, bool) {
+    let current_listed = false
+    let next_listed = false
+    if current is .Some(p) {
+        let i = p.index()
+        if passed[i] {
+            current_listed = true
+        }
+    }
+    if next is .Some(p) {
+        let i = p.index()
+        if next_time is .Some(t) {
+            if times[i] == t {
+                next_listed = true
+            }
+        }
+    }
+    (current_listed, next_listed)
+}
+
+/// `calculate_at`: compute a schedule anchored on `date` and find current/next
+/// relative to `now`, falling back to the following day's Fajr when needed.
+pub fn calculate_at(
+    zone: str,
+    date: nanoprayer.calendar.Date,
+    geo: nanoprayer.astro.Geo,
+    opts: nanoprayer.prayer.Options,
+    adj: nanoprayer.prayer.Adjustments,
+    now: i64,
+) -> Option<DayTimes> {
+    let s = schedule_for_date(zone, date, geo, opts)?
+    let times: [i64; 6] = [0i64; 6]
+    let passed: [bool; 6] = [false; 6]
+    for i in 0u64..6u64 {
+        let p = prayer_at(i)
+        let t = adjusted_time(s, p, adj)
+        times[i] = t
+        passed[i] = t <= now
+    }
+
+    let (next_p0, next_t0) = find_next_unpassed(times, now)
+    let next_p: Option<nanoprayer.prayer.Prayer> = next_p0
+    let next_t: Option<i64> = next_t0
+    if next_p0 is .None {
+        let fajr_tomorrow = s.fajr_tomorrow + adj.fajr * 60i64
+        next_p = .Some(.Fajr)
+        if fajr_tomorrow > now {
+            next_t = .Some(fajr_tomorrow)
+        }
+    }
+
+    let (cur0, _cur_t) = find_max_passed(times, passed)
+    let current: Option<nanoprayer.prayer.Prayer> = if cur0 is .Some(p) { .Some(p) } else { .Some(.Isha) }
+
+    let secs: Option<i64> = if next_t is .Some(t) { .Some(t - now) } else { .None }
+    let mins: Option<i64> = if secs is .Some(s2) { .Some(s2 / 60i64) } else { .None }
+    let (current_listed, next_listed) = make_listed_flags(times, passed, cur0, next_p, next_t)
+
+    .Some(DayTimes {
+        date
+        times
+        passed
+        current
+        current_listed
+        next: next_p
+        next_time: next_t
+        next_listed
+        seconds_to_next: secs
+        minutes_to_next: mins
+    })
+}
+
+/// `calculate_today_at`: today's local civil date with adjacent-day countdown
+/// correction for offsets and late Isha.
+pub fn calculate_today_at(
+    zone: str,
+    geo: nanoprayer.astro.Geo,
+    opts: nanoprayer.prayer.Options,
+    adj: nanoprayer.prayer.Adjustments,
+    now: i64,
+) -> Option<DayTimes> {
+    let off_now = nanoprayer.zone.offset_at(zone, now)
+    let today = nanoprayer.calendar.civil_date_at(now, off_now)
+    let base = calculate_at(zone, today, geo, opts, adj, now)?
+
+    let current_p: Option<nanoprayer.prayer.Prayer> = .None
+    let current_t: Option<i64> = .None
+    for i in 0u64..6u64 {
+        if base.passed[i] {
+            if current_t is .None {
+                current_p = .Some(prayer_at(i))
+                current_t = .Some(base.times[i])
+            } else if current_t is .Some(t) {
+                if base.times[i] >= t {
+                    current_p = .Some(prayer_at(i))
+                    current_t = .Some(base.times[i])
+                }
+            }
+        }
+    }
+
+    let next_p: Option<nanoprayer.prayer.Prayer> = .None
+    let next_t: Option<i64> = .None
+    if base.next is .Some(p) && base.next_time is .Some(t) {
+        next_p = .Some(p)
+        next_t = .Some(t)
+    }
+
+    let offsets: [i64; 2] = [-1i64, 1i64]
+    for k in 0u64..2u64 {
+        let d = nanoprayer.calendar.add_days(today, offsets[k])
+        if schedule_for_date(zone, d, geo, opts) is .Some(s) {
+            for i in 0u64..6u64 {
+                let p = prayer_at(i)
+                let t = adjusted_time(s, p, adj)
+                if t <= now {
+                    let replace = if current_t is .Some(ct) { t > ct } else { true }
+                    if replace {
+                        current_p = .Some(p)
+                        current_t = .Some(t)
+                    }
+                } else {
+                    let replace = if next_t is .Some(nt) { t < nt } else { true }
+                    if replace {
+                        next_p = .Some(p)
+                        next_t = .Some(t)
+                    }
+                }
+            }
+        }
+    }
+
+    let final_current: Option<nanoprayer.prayer.Prayer> = if current_p is .Some(p) {
+        .Some(p)
+    } else if base.current is .Some(p) {
+        .Some(p)
+    } else {
+        base.current
+    }
+    let final_next: Option<nanoprayer.prayer.Prayer> = next_p
+    let final_next_t: Option<i64> = next_t
+    let secs: Option<i64> = if final_next_t is .Some(t) { .Some(t - now) } else { .None }
+    let mins: Option<i64> = if secs is .Some(s2) { .Some(s2 / 60i64) } else { .None }
+    let (current_listed, next_listed) = make_listed_flags(
+        base.times,
+        base.passed,
+        final_current,
+        final_next,
+        final_next_t,
+    )
+
+    .Some(DayTimes {
+        date: today
+        times: base.times
+        passed: base.passed
+        current: final_current
+        current_listed
+        next: final_next
+        next_time: final_next_t
+        next_listed
+        seconds_to_next: secs
+        minutes_to_next: mins
+    })
+}
+
+pub fn calculate_today(
+    zone: str,
+    geo: nanoprayer.astro.Geo,
+    opts: nanoprayer.prayer.Options,
+    adj: nanoprayer.prayer.Adjustments,
+    now: i64,
+) -> Option<DayTimes> {
+    calculate_today_at(zone, geo, opts, adj, now)
+}
+
+/// Last-third-of-the-night Qiyam window for an evening date.
+pub fn qiyam_on(
+    zone: str,
+    evening: nanoprayer.calendar.Date,
+    geo: nanoprayer.astro.Geo,
+    opts: nanoprayer.prayer.Options,
+    adj: nanoprayer.prayer.Adjustments,
+    offset_minutes: i64,
+) -> Option<QiyamWindow> {
+    let s = schedule_for_date(zone, evening, geo, opts)?
+    let sunset = s.sunset
+    let end_utc = s.fajr_tomorrow + adj.fajr * 60i64
+    let night = end_utc - sunset
+    if night <= 1i64 {
+        return .None
+    }
+    let base = night - night / 3i64 + offset_minutes * 60i64
+    let clamped = if base < 0i64 { 0i64 } else if base > night - 1i64 { night - 1i64 } else { base }
+    let start_utc = sunset + clamped
+    .Some(QiyamWindow { start_utc, end_utc })
+}

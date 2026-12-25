@@ -4,6 +4,7 @@ Use NanoPrayer to drive ambient prayer automations such as lights, speakers, foc
 
 ## Behavior
 
+- AX CLI/MCP calls operate on the Rust/Tauri configuration (`%APPDATA%\nano-pray-reminder\config\config.toml`), separate from the Native Blood Edition (`%APPDATA%\NanoPrayer\settings.conf`).
 - Read prayer times and next prayer state from NanoPrayer.
 - Keep actual device automation in the smart-home provider. NanoPrayer's master and prayer volume control local playback. Set external speaker levels in the provider.
 - Do not play audio from NanoPrayer unless the user explicitly asks.

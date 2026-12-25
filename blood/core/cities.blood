@@ -1,0 +1,96 @@
+/// Built-in city database, matching the Rust CityDatabase defaults.
+namespace nanoprayer.cities
+
+@derive(Show)
+pub struct City {
+    pub name: str
+    pub country: str
+    pub country_code: str
+    pub latitude: f64
+    pub longitude: f64
+    pub timezone: str
+}
+
+pub fn City.display_name(c: City) -> str {
+    "${c.name}, ${c.country}"
+}
+
+pub fn City.geo(c: City) -> nanoprayer.astro.Geo {
+    nanoprayer.astro.Geo { lat: c.latitude, lng: c.longitude }
+}
+
+pub fn default_cities() -> Vec<City> {
+    let out: Vec<City> = []
+    out.push(City { name: "Makkah", country: "Saudi Arabia", country_code: "SA", latitude: 21.4225, longitude: 39.8262, timezone: "Asia/Riyadh" })
+    out.push(City { name: "Madinah", country: "Saudi Arabia", country_code: "SA", latitude: 24.4672, longitude: 39.6024, timezone: "Asia/Riyadh" })
+    out.push(City { name: "Riyadh", country: "Saudi Arabia", country_code: "SA", latitude: 24.7136, longitude: 46.6753, timezone: "Asia/Riyadh" })
+    out.push(City { name: "Jeddah", country: "Saudi Arabia", country_code: "SA", latitude: 21.4858, longitude: 39.1925, timezone: "Asia/Riyadh" })
+    out.push(City { name: "Dubai", country: "United Arab Emirates", country_code: "AE", latitude: 25.2048, longitude: 55.2708, timezone: "Asia/Dubai" })
+    out.push(City { name: "Abu Dhabi", country: "United Arab Emirates", country_code: "AE", latitude: 24.4539, longitude: 54.3773, timezone: "Asia/Dubai" })
+    out.push(City { name: "Cairo", country: "Egypt", country_code: "EG", latitude: 30.0444, longitude: 31.2357, timezone: "Africa/Cairo" })
+    out.push(City { name: "Alexandria", country: "Egypt", country_code: "EG", latitude: 31.2001, longitude: 29.9187, timezone: "Africa/Cairo" })
+    out.push(City { name: "Istanbul", country: "Turkey", country_code: "TR", latitude: 41.0082, longitude: 28.9784, timezone: "Europe/Istanbul" })
+    out.push(City { name: "Ankara", country: "Turkey", country_code: "TR", latitude: 39.9334, longitude: 32.8597, timezone: "Europe/Istanbul" })
+    out.push(City { name: "Karachi", country: "Pakistan", country_code: "PK", latitude: 24.8607, longitude: 67.0011, timezone: "Asia/Karachi" })
+    out.push(City { name: "Lahore", country: "Pakistan", country_code: "PK", latitude: 31.5204, longitude: 74.3587, timezone: "Asia/Karachi" })
+    out.push(City { name: "Islamabad", country: "Pakistan", country_code: "PK", latitude: 33.6844, longitude: 73.0479, timezone: "Asia/Karachi" })
+    out.push(City { name: "Jakarta", country: "Indonesia", country_code: "ID", latitude: -6.2088, longitude: 106.8456, timezone: "Asia/Jakarta" })
+    out.push(City { name: "Dhaka", country: "Bangladesh", country_code: "BD", latitude: 23.8103, longitude: 90.4125, timezone: "Asia/Dhaka" })
+    out.push(City { name: "Kuala Lumpur", country: "Malaysia", country_code: "MY", latitude: 3.1390, longitude: 101.6869, timezone: "Asia/Kuala_Lumpur" })
+    out.push(City { name: "London", country: "United Kingdom", country_code: "GB", latitude: 51.5074, longitude: -0.1278, timezone: "Europe/London" })
+    out.push(City { name: "Manchester", country: "United Kingdom", country_code: "GB", latitude: 53.4808, longitude: -2.2426, timezone: "Europe/London" })
+    out.push(City { name: "Birmingham", country: "United Kingdom", country_code: "GB", latitude: 52.4862, longitude: -1.8904, timezone: "Europe/London" })
+    out.push(City { name: "Paris", country: "France", country_code: "FR", latitude: 48.8566, longitude: 2.3522, timezone: "Europe/Paris" })
+    out.push(City { name: "Berlin", country: "Germany", country_code: "DE", latitude: 52.5200, longitude: 13.4050, timezone: "Europe/Berlin" })
+    out.push(City { name: "New York", country: "United States", country_code: "US", latitude: 40.7128, longitude: -74.0060, timezone: "America/New_York" })
+    out.push(City { name: "Los Angeles", country: "United States", country_code: "US", latitude: 34.0522, longitude: -118.2437, timezone: "America/Los_Angeles" })
+    out.push(City { name: "Chicago", country: "United States", country_code: "US", latitude: 41.8781, longitude: -87.6298, timezone: "America/Chicago" })
+    out.push(City { name: "Houston", country: "United States", country_code: "US", latitude: 29.7604, longitude: -95.3698, timezone: "America/Chicago" })
+    out.push(City { name: "Toronto", country: "Canada", country_code: "CA", latitude: 43.6532, longitude: -79.3832, timezone: "America/Toronto" })
+    out.push(City { name: "Vancouver", country: "Canada", country_code: "CA", latitude: 49.2827, longitude: -123.1207, timezone: "America/Vancouver" })
+    out.push(City { name: "Sydney", country: "Australia", country_code: "AU", latitude: -33.8688, longitude: 151.2093, timezone: "Australia/Sydney" })
+    out.push(City { name: "Melbourne", country: "Australia", country_code: "AU", latitude: -37.8136, longitude: 144.9631, timezone: "Australia/Melbourne" })
+    out.push(City { name: "Tokyo", country: "Japan", country_code: "JP", latitude: 35.6762, longitude: 139.6503, timezone: "Asia/Tokyo" })
+    out.push(City { name: "Delhi", country: "India", country_code: "IN", latitude: 28.7041, longitude: 77.1025, timezone: "Asia/Kolkata" })
+    out.push(City { name: "Mumbai", country: "India", country_code: "IN", latitude: 19.0760, longitude: 72.8777, timezone: "Asia/Kolkata" })
+    out.push(City { name: "Casablanca", country: "Morocco", country_code: "MA", latitude: 33.5731, longitude: -7.5898, timezone: "Africa/Casablanca" })
+    out.push(City { name: "Tunis", country: "Tunisia", country_code: "TN", latitude: 36.8065, longitude: 10.1815, timezone: "Africa/Tunis" })
+    out.push(City { name: "Amman", country: "Jordan", country_code: "JO", latitude: 31.9454, longitude: 35.9284, timezone: "Asia/Amman" })
+    out.push(City { name: "Beirut", country: "Lebanon", country_code: "LB", latitude: 33.8938, longitude: 35.5018, timezone: "Asia/Beirut" })
+    out.push(City { name: "Doha", country: "Qatar", country_code: "QA", latitude: 25.2854, longitude: 51.5310, timezone: "Asia/Qatar" })
+    out.push(City { name: "Kuwait City", country: "Kuwait", country_code: "KW", latitude: 29.3759, longitude: 47.9774, timezone: "Asia/Kuwait" })
+    out.push(City { name: "Muscat", country: "Oman", country_code: "OM", latitude: 23.5880, longitude: 58.3829, timezone: "Asia/Muscat" })
+    out.push(City { name: "Singapore", country: "Singapore", country_code: "SG", latitude: 1.3521, longitude: 103.8198, timezone: "Asia/Singapore" })
+    out
+}
+
+
+/// Case-insensitive substring search over name and country, deduplicated in order.
+pub fn search(cities: Vec<City>, query: str) -> Vec<City> {
+    let q = query.trim().lower()
+    let out: Vec<City> = []
+    if q.is_empty() {
+        for c in cities {
+            out.push(City { name: c.name.clone(), country: c.country.clone(), country_code: c.country_code.clone(), latitude: c.latitude, longitude: c.longitude, timezone: c.timezone.clone() })
+        }
+        return out
+    }
+    for c in cities {
+        let name = c.name.lower()
+        let country = c.country.lower()
+        if name == q || name.contains(q) || country.contains(q) {
+            out.push(City { name: c.name.clone(), country: c.country.clone(), country_code: c.country_code.clone(), latitude: c.latitude, longitude: c.longitude, timezone: c.timezone.clone() })
+        }
+    }
+    out
+}
+
+pub fn default_city(name: str) -> Option<City> {
+    let cities = default_cities()
+    for c in cities {
+        if c.name == name {
+            return .Some(City { name: c.name.clone(), country: c.country.clone(), country_code: c.country_code.clone(), latitude: c.latitude, longitude: c.longitude, timezone: c.timezone.clone() })
+        }
+    }
+    .None
+}

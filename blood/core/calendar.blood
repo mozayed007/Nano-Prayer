@@ -1,0 +1,340 @@
+/// Civil calendar, Julian day numbers, and the tabular Hijri calendar.
+///
+/// Everything here is pure Blood with no host dependencies. Dates use the proleptic
+/// Gregorian calendar and count days from 1970-01-01 (day 0).
+namespace nanoprayer.calendar
+
+@derive(Eq, Ord, Hash, Copy, Show)
+pub struct Date {
+    pub year: i32
+    pub month: u8
+    pub day: u8
+}
+
+@derive(Eq, Ord, Hash, Copy, Show)
+pub struct HijriDate {
+    pub year: i32
+    pub month: u8
+    pub day: u8
+}
+
+@derive(Eq, Copy, Show)
+pub struct TimeParts {
+    pub hour: u8
+    pub minute: u8
+    pub second: u8
+}
+
+@derive(Eq, Copy, Show)
+pub struct DateTimeParts {
+    pub date: Date
+    pub time: TimeParts
+}
+
+pub const DAY_SECS: i64 = 86_400i64
+
+@inline
+pub fn is_leap_year(year: i32) -> bool {
+    let y = year.to_i64()
+    (y % 4i64 == 0i64) && ((y % 100i64 != 0i64) || (y % 400i64 == 0i64))
+}
+
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1u8 | 3u8 | 5u8 | 7u8 | 8u8 | 10u8 | 12u8 => 31u8,
+        4u8 | 6u8 | 9u8 | 11u8 => 30u8,
+        2u8 => if is_leap_year(year) { 29u8 } else { 28u8 },
+        _ => 0u8,
+    }
+}
+
+pub fn valid_ymd(year: i32, month: u8, day: u8) -> bool {
+    if month < 1u8 || month > 12u8 || day < 1u8 {
+        return false
+    }
+    day <= days_in_month(year, month)
+}
+
+/// Construct a validated civil date.
+pub fn from_ymd(year: i32, month: u8, day: u8) -> Option<Date> {
+    if valid_ymd(year, month, day) {
+        .Some(Date { year, month, day })
+    } else {
+        .None
+    }
+}
+
+/// Days since 1970-01-01 for a valid civil date (Howard Hinnant's algorithm).
+pub fn day_number(d: Date) -> i64 {
+    let y: i64 = d.year.to_i64() - (if d.month <= 2u8 { 1i64 } else { 0i64 })
+    let era: i64 = (if y >= 0i64 { y } else { y - 399i64 }) / 400i64
+    let yoe: i64 = y - era * 400i64
+    let m: i64 = d.month.to_i64()
+    let doy: i64 = (153i64 * (m + (if m > 2i64 { -3i64 } else { 9i64 })) + 2i64) / 5i64
+        + d.day.to_i64() - 1i64
+    let doe: i64 = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+/// Civil date for a day number since 1970-01-01.
+pub fn from_day_number(n: i64) -> Date {
+    let z: i64 = n + 719468i64
+    let era: i64 = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe: i64 = z - era * 146097i64
+    let yoe: i64 = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y: i64 = yoe + era * 400i64
+    let doy: i64 = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp: i64 = (5i64 * doy + 2i64) / 153i64
+    let d: i64 = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m: i64 = mp + (if mp < 10i64 { 3i64 } else { -9i64 })
+    let year: i64 = y + (if m <= 2i64 { 1i64 } else { 0i64 })
+    Date { year: year.to_i32(), month: m.to_u8(), day: d.to_u8() }
+}
+
+pub fn add_days(d: Date, n: i64) -> Date {
+    from_day_number(day_number(d) + n)
+}
+
+/// Monday = 0 through Sunday = 6 (1970-01-01 was a Thursday).
+pub fn weekday_mon0(d: Date) -> u8 {
+    let r: i64 = floor_mod(day_number(d) + 3i64, 7i64)
+    r.to_u8()
+}
+
+/// Sunday = 0 through Saturday = 6.
+pub fn weekday_sun0(d: Date) -> u8 {
+    let r: i64 = floor_mod(day_number(d) + 4i64, 7i64)
+    r.to_u8()
+}
+
+@inline
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    let r = a % b
+    if r < 0i64 { q - 1i64 } else { q }
+}
+
+@inline
+fn floor_mod(a: i64, b: i64) -> i64 {
+    a - floor_div(a, b) * b
+}
+
+/// Julian day number at 0h UT for a civil date.
+pub fn julian_day_number(d: Date) -> i64 {
+    day_number(d) + 2440588i64
+}
+
+/// Julian day as a floating-point day at 0h UT (Astronomical Algorithms, page 7).
+pub fn julian_day(d: Date) -> f64 {
+    day_number(d).to_f64() + 2440587.5
+}
+
+/// Civil date and time for a Unix timestamp in UTC or a fixed offset (seconds east).
+pub fn date_time_at(unix_secs: i64, offset_secs: i64) -> DateTimeParts {
+    let local: i64 = unix_secs + offset_secs
+    let days: i64 = floor_div(local, DAY_SECS)
+    let secs: i64 = local - days * DAY_SECS
+    let hour: i64 = secs / 3600i64
+    let minute: i64 = (secs % 3600i64) / 60i64
+    let second: i64 = secs % 60i64
+    DateTimeParts {
+        date: from_day_number(days)
+        time: TimeParts { hour: hour.to_u8(), minute: minute.to_u8(), second: second.to_u8() }
+    }
+}
+
+pub fn civil_date_at(unix_secs: i64, offset_secs: i64) -> Date {
+    date_time_at(unix_secs, offset_secs).date
+}
+
+/// Unix timestamp for local civil date/time at a fixed offset (seconds east of UTC).
+/// Returns .None for an invalid date or out-of-range clock fields.
+pub fn unix_at_local(d: Date, hour: u8, minute: u8, second: u8, offset_secs: i64) -> Option<i64> {
+    if !valid_ymd(d.year, d.month, d.day) || hour > 23u8 || minute > 59u8 || second > 59u8 {
+        return .None
+    }
+    let secs: i64 = hour.to_i64() * 3600i64 + minute.to_i64() * 60i64 + second.to_i64()
+    .Some(day_number(d) * DAY_SECS + secs - offset_secs)
+}
+
+pub fn format_hm(unix_secs: i64, offset_secs: i64) -> str {
+    let t = date_time_at(unix_secs, offset_secs).time
+    let out: Vec<str> = []
+    if t.hour < 10u8 {
+        out.push("0")
+    }
+    out.push(std.text.show(t.hour))
+    out.push(":")
+    if t.minute < 10u8 {
+        out.push("0")
+    }
+    out.push(std.text.show(t.minute))
+    std.text.join(out, "")
+}
+
+pub fn month_name_english(month: u8) -> str {
+    match month {
+        1u8 => "January", 2u8 => "February", 3u8 => "March", 4u8 => "April",
+        5u8 => "May", 6u8 => "June", 7u8 => "July", 8u8 => "August",
+        9u8 => "September", 10u8 => "October", 11u8 => "November", 12u8 => "December",
+        _ => "",
+    }
+}
+
+pub fn month_name_short(month: u8) -> str {
+    match month {
+        1u8 => "Jan", 2u8 => "Feb", 3u8 => "Mar", 4u8 => "Apr",
+        5u8 => "May", 6u8 => "Jun", 7u8 => "Jul", 8u8 => "Aug",
+        9u8 => "Sep", 10u8 => "Oct", 11u8 => "Nov", 12u8 => "Dec",
+        _ => "",
+    }
+}
+
+pub fn weekday_name_english(day: u8) -> str {
+    match day {
+        0u8 => "Monday", 1u8 => "Tuesday", 2u8 => "Wednesday", 3u8 => "Thursday",
+        4u8 => "Friday", 5u8 => "Saturday", 6u8 => "Sunday",
+        _ => "",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tabular Hijri calendar (the arithmetic 30-year cycle used by the app)
+// ---------------------------------------------------------------------------
+
+pub fn hijri_month_name_english(month: u8) -> str {
+    match month {
+        1u8 => "Muharram", 2u8 => "Safar", 3u8 => "Rabi al-Awwal", 4u8 => "Rabi al-Thani",
+        5u8 => "Jumada al-Awwal", 6u8 => "Jumada al-Thani", 7u8 => "Rajab", 8u8 => "Shaban",
+        9u8 => "Ramadan", 10u8 => "Shawwal", 11u8 => "Dhu al-Qadah", 12u8 => "Dhu al-Hijjah",
+        _ => "Unknown",
+    }
+}
+
+pub fn hijri_month_name_arabic(month: u8) -> str {
+    match month {
+        1u8 => "محرم", 2u8 => "صفر", 3u8 => "ربيع الأول", 4u8 => "ربيع الثاني",
+        5u8 => "جمادى الأولى", 6u8 => "جمادى الثانية", 7u8 => "رجب", 8u8 => "شعبان",
+        9u8 => "رمضان", 10u8 => "شوال", 11u8 => "ذو القعدة", 12u8 => "ذو الحجة",
+        _ => "غير معروف",
+    }
+}
+
+fn hijri_leap_year_in_cycle(year_in_cycle: i32) -> bool {
+    year_in_cycle == 2i32 || year_in_cycle == 5i32 || year_in_cycle == 7i32
+        || year_in_cycle == 10i32 || year_in_cycle == 13i32 || year_in_cycle == 16i32
+        || year_in_cycle == 18i32 || year_in_cycle == 21i32 || year_in_cycle == 24i32
+        || year_in_cycle == 26i32 || year_in_cycle == 29i32
+}
+
+fn hijri_month_len(month: i32, year_in_cycle: i32) -> i64 {
+    if month % 2i32 != 0i32 || (month == 12i32 && hijri_leap_year_in_cycle(year_in_cycle)) {
+        30i64
+    } else {
+        29i64
+    }
+}
+
+/// 1 Muharram 1 AH in the proleptic Gregorian calendar (Julian day 1948440).
+pub fn hijri_epoch_day_number() -> i64 {
+    day_number(Date { year: 622i32, month: 7u8, day: 19u8 })
+}
+
+/// Convert a civil date to the tabular Hijri date.
+pub fn gregorian_to_hijri(date: Date) -> HijriDate {
+    let days_since_epoch: i64 = day_number(date) - hijri_epoch_day_number()
+    if days_since_epoch < 0i64 {
+        return HijriDate { year: 1i32, month: 1u8, day: 1u8 }
+    }
+    let cycles: i64 = days_since_epoch / 10631i64
+    let days_in_current_cycle: i64 = days_since_epoch % 10631i64
+
+    let year_in_cycle: i32 = 1i32
+    let remaining_days: i64 = days_in_current_cycle
+    for y in 1..=30i32 {
+        let year_len: i64 = if hijri_leap_year_in_cycle(y) { 355i64 } else { 354i64 }
+        if remaining_days < year_len {
+            year_in_cycle = y
+            break
+        }
+        remaining_days -= year_len
+    }
+
+    let month: i32 = 1i32
+    let day: i64 = remaining_days + 1i64
+    for m in 1..=12i32 {
+        let month_len: i64 = hijri_month_len(m, year_in_cycle)
+        if day <= month_len {
+            month = m
+            break
+        }
+        day -= month_len
+    }
+
+    let hijri_year: i64 = cycles * 30i64 + year_in_cycle.to_i64()
+    HijriDate { year: hijri_year.to_i32(), month: month.to_u8(), day: day.to_u8() }
+}
+
+/// Convert a tabular Hijri date back to the civil calendar.
+pub fn hijri_to_gregorian(hijri: HijriDate) -> Date {
+    let days: i64 = ((hijri.year.to_i64() - 1i64) / 30i64) * 10631i64
+    let year_in_cycle: i32 = ((hijri.year - 1i32) % 30i32) + 1i32
+    for y in 1..year_in_cycle {
+        let year_len: i64 = if hijri_leap_year_in_cycle(y) { 355i64 } else { 354i64 }
+        days += year_len
+    }
+    for m in 1..hijri.month.to_i32() {
+        days += hijri_month_len(m, year_in_cycle)
+    }
+    days += hijri.day.to_i64() - 1i64
+    from_day_number(hijri_epoch_day_number() + days)
+}
+
+/// Shift a Hijri date by whole civil days.
+pub fn apply_hijri_offset(hijri: HijriDate, day_offset: i32) -> HijriDate {
+    gregorian_to_hijri(add_days(hijri_to_gregorian(hijri), day_offset.to_i64()))
+}
+
+/// Find an offset in [-3, 3] where the tabular calendar matches an observed date.
+pub fn suggest_offset_for_observed(gregorian: Date, observed: HijriDate) -> Option<i32> {
+    for off in -3i32..=3i32 {
+        let candidate = gregorian_to_hijri(add_days(gregorian, off.to_i64()))
+        if candidate == observed {
+            return .Some(off)
+        }
+    }
+    .None
+}
+
+pub fn arabic_digits(n: i64) -> str {
+    let digits = ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"]
+    let out: Vec<str> = []
+    let x = if n < 0i64 { 0i64 - n } else { n }
+    if n < 0i64 {
+        out.push("-")
+    }
+    if x == 0i64 {
+        out.push(digits[0].clone())
+    } else {
+        let stack: Vec<u8> = []
+        let v = x
+        while v > 0i64 {
+            stack.push((v % 10i64).to_u8())
+            v = v / 10i64
+        }
+        let i = stack.len()
+        while i > 0u64 {
+            i -= 1u64
+            out.push(digits[stack[i].to_u64()].clone())
+        }
+    }
+    std.text.join(out, "")
+}
+
+pub fn format_hijri_english(h: HijriDate) -> str {
+    "${h.day} ${hijri_month_name_english(h.month)} ${h.year}"
+}
+
+pub fn format_hijri_arabic(h: HijriDate) -> str {
+    "${arabic_digits(h.day.to_i64())} ${hijri_month_name_arabic(h.month)} ${arabic_digits(h.year.to_i64())}"
+}

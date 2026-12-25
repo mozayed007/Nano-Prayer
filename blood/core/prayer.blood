@@ -1,0 +1,396 @@
+/// Prayer-time engine and calculation methods.
+///
+/// Mirrors the numeric behavior of NanoPrayer's existing Rust calculator so the
+/// Blood app keeps identical schedules. All returned times are Unix seconds UTC.
+namespace nanoprayer.prayer
+
+@derive(Eq, Hash, Copy, Show)
+pub enum Prayer { Fajr, Sunrise, Dhuhr, Asr, Maghrib, Isha }
+
+@derive(Eq, Copy, Show)
+pub enum CalculationMethod {
+    MuslimWorldLeague
+    Egyptian
+    Karachi
+    UmmAlQura
+    Dubai
+    MoonsightingCommittee
+    NorthAmerica
+    Kuwait
+    Qatar
+    Singapore
+    Tehran
+    Turkey
+}
+
+@derive(Eq, Copy, Show)
+pub enum AsrMadhab { Shafi, Hanafi }
+
+@derive(Eq, Copy, Show)
+pub enum HighLatitudeRule { MiddleOfTheNight, SeventhOfTheNight, TwilightAngle }
+
+@derive(Eq, Copy, Show)
+pub enum Rounding { Nearest, Up, None }
+
+pub const PRAYERS: [Prayer; 6] = [.Fajr, .Sunrise, .Dhuhr, .Asr, .Maghrib, .Isha]
+
+pub fn Prayer.key(p: Prayer) -> str {
+    match p {
+        .Fajr => "fajr", .Sunrise => "sunrise", .Dhuhr => "dhuhr",
+        .Asr => "asr", .Maghrib => "maghrib", .Isha => "isha",
+    }
+}
+
+pub fn Prayer.name(p: Prayer) -> str {
+    match p {
+        .Fajr => "Fajr", .Sunrise => "Sunrise", .Dhuhr => "Dhuhr",
+        .Asr => "Asr", .Maghrib => "Maghrib", .Isha => "Isha",
+    }
+}
+
+pub fn Prayer.index(p: Prayer) -> u64 {
+    match p {
+        .Fajr => 0u64, .Sunrise => 1u64, .Dhuhr => 2u64,
+        .Asr => 3u64, .Maghrib => 4u64, .Isha => 5u64,
+    }
+}
+
+pub fn Prayer.parse(value: str) -> Option<Prayer> {
+    let v = value.trim().lower()
+    if v == "fajr" { .Some(.Fajr) }
+    else if v == "sunrise" { .Some(.Sunrise) }
+    else if v == "dhuhr" || v == "zuhr" { .Some(.Dhuhr) }
+    else if v == "asr" { .Some(.Asr) }
+    else if v == "maghrib" { .Some(.Maghrib) }
+    else if v == "isha" || v == "ishaa" { .Some(.Isha) }
+    else { .None }
+}
+
+pub fn CalculationMethod.name(m: CalculationMethod) -> str {
+    match m {
+        .MuslimWorldLeague => "Muslim World League",
+        .Egyptian => "Egyptian General Authority",
+        .Karachi => "University of Islamic Sciences, Karachi",
+        .UmmAlQura => "Umm al-Qura University, Makkah",
+        .Dubai => "Dubai",
+        .MoonsightingCommittee => "Moonsighting Committee",
+        .NorthAmerica => "Islamic Society of North America",
+        .Kuwait => "Kuwait",
+        .Qatar => "Qatar",
+        .Singapore => "Singapore",
+        .Tehran => "Institute of Geophysics, University of Tehran",
+        .Turkey => "Diyanet, Turkey",
+    }
+}
+
+pub fn CalculationMethod.key(m: CalculationMethod) -> str {
+    match m {
+        .MuslimWorldLeague => "muslim_world_league",
+        .Egyptian => "egyptian", .Karachi => "karachi", .UmmAlQura => "umm_al_qura",
+        .Dubai => "dubai", .MoonsightingCommittee => "moonsighting_committee",
+        .NorthAmerica => "north_america", .Kuwait => "kuwait", .Qatar => "qatar",
+        .Singapore => "singapore", .Tehran => "tehran", .Turkey => "turkey",
+    }
+}
+
+pub fn CalculationMethod.parse(value: str) -> Option<CalculationMethod> {
+    let v = value.trim().lower()
+    if v == "muslimworldleague" || v == "muslim_world_league" || v == "mwl" { .Some(.MuslimWorldLeague) }
+    else if v == "egyptian" { .Some(.Egyptian) }
+    else if v == "karachi" { .Some(.Karachi) }
+    else if v == "ummalqura" || v == "umm_al_qura" || v == "makkah" { .Some(.UmmAlQura) }
+    else if v == "dubai" { .Some(.Dubai) }
+    else if v == "moonsightingcommittee" || v == "moonsighting_committee" || v == "moonsighting" { .Some(.MoonsightingCommittee) }
+    else if v == "northamerica" || v == "north_america" || v == "isna" { .Some(.NorthAmerica) }
+    else if v == "kuwait" { .Some(.Kuwait) }
+    else if v == "qatar" { .Some(.Qatar) }
+    else if v == "singapore" { .Some(.Singapore) }
+    else if v == "tehran" { .Some(.Tehran) }
+    else if v == "turkey" || v == "diyanet" { .Some(.Turkey) }
+    else { .None }
+}
+
+pub fn HighLatitudeRule.key(r: HighLatitudeRule) -> str {
+    match r {
+        .MiddleOfTheNight => "middle_of_the_night",
+        .SeventhOfTheNight => "seventh_of_the_night",
+        .TwilightAngle => "twilight_angle",
+    }
+}
+
+pub fn HighLatitudeRule.parse(value: str) -> Option<HighLatitudeRule> {
+    let v = value.trim().lower()
+    if v == "middleofthenight" || v == "middle_of_the_night" { .Some(.MiddleOfTheNight) }
+    else if v == "seventhofthenight" || v == "seventh_of_the_night" { .Some(.SeventhOfTheNight) }
+    else if v == "twilightangle" || v == "twilight_angle" { .Some(.TwilightAngle) }
+    else { .None }
+}
+
+/// User minute offsets applied after the method calculation.
+@derive(Eq, Copy, Show)
+pub struct Adjustments {
+    pub fajr: i64 = 0i64
+    pub sunrise: i64 = 0i64
+    pub dhuhr: i64 = 0i64
+    pub asr: i64 = 0i64
+    pub maghrib: i64 = 0i64
+    pub isha: i64 = 0i64
+}
+
+pub fn Adjustments.get(a: Adjustments, p: Prayer) -> i64 {
+    match p {
+        .Fajr => a.fajr, .Sunrise => a.sunrise, .Dhuhr => a.dhuhr,
+        .Asr => a.asr, .Maghrib => a.maghrib, .Isha => a.isha,
+    }
+}
+
+/// Options that select an authority and Asr/high-latitude behavior.
+@derive(Eq, Copy, Show)
+pub struct Options {
+    pub method: CalculationMethod = .MuslimWorldLeague
+    pub madhab: AsrMadhab = .Shafi
+    pub high_latitude_rule: HighLatitudeRule = .MiddleOfTheNight
+}
+
+struct MethodParams {
+    method: CalculationMethod
+    fajr_angle: f64
+    isha_angle: f64
+    isha_interval: i64
+    madhab: AsrMadhab
+    high_latitude_rule: HighLatitudeRule
+    adjustments: Adjustments
+    rounding: Rounding
+}
+
+fn method_adjust(dhuhr: i64, maghrib: i64) -> Adjustments {
+    Adjustments { dhuhr, maghrib }
+}
+
+fn params_for(opts: Options) -> MethodParams {
+    let m = opts.method
+    let p = MethodParams {
+        method: m
+        fajr_angle: 18.0
+        isha_angle: 17.0
+        isha_interval: 0i64
+        madhab: opts.madhab
+        high_latitude_rule: opts.high_latitude_rule
+        adjustments: Adjustments {}
+        rounding: .Nearest
+    }
+    match m {
+        .MuslimWorldLeague => {
+            p.fajr_angle = 18.0
+            p.isha_angle = 17.0
+            p.adjustments = method_adjust(1i64, 0i64)
+        }
+        .Egyptian => {
+            p.fajr_angle = 19.5
+            p.isha_angle = 17.5
+            p.adjustments = method_adjust(1i64, 0i64)
+        }
+        .Karachi => {
+            p.fajr_angle = 18.0
+            p.isha_angle = 18.0
+            p.adjustments = method_adjust(1i64, 0i64)
+        }
+        .UmmAlQura => {
+            p.fajr_angle = 18.5
+            p.isha_angle = 0.0
+            p.isha_interval = 90i64
+        }
+        .Dubai => {
+            p.fajr_angle = 18.2
+            p.isha_angle = 18.2
+            p.adjustments = Adjustments { sunrise: -3i64, dhuhr: 3i64, asr: 3i64, maghrib: 3i64 }
+        }
+        .MoonsightingCommittee => {
+            p.fajr_angle = 18.0
+            p.isha_angle = 18.0
+            p.adjustments = method_adjust(5i64, 3i64)
+        }
+        .NorthAmerica => {
+            p.fajr_angle = 15.0
+            p.isha_angle = 15.0
+            p.adjustments = method_adjust(1i64, 0i64)
+        }
+        .Kuwait => {
+            p.fajr_angle = 18.0
+            p.isha_angle = 17.5
+        }
+        .Qatar => {
+            p.fajr_angle = 18.0
+            p.isha_angle = 0.0
+            p.isha_interval = 90i64
+        }
+        .Singapore => {
+            p.fajr_angle = 20.0
+            p.isha_angle = 18.0
+            p.adjustments = method_adjust(1i64, 0i64)
+            p.rounding = .Up
+        }
+        .Tehran => {
+            p.fajr_angle = 17.7
+            p.isha_angle = 14.0
+        }
+        .Turkey => {
+            p.fajr_angle = 18.0
+            p.isha_angle = 17.0
+            p.adjustments = Adjustments {
+                sunrise: -7i64, dhuhr: 5i64, asr: 4i64, maghrib: 7i64,
+            }
+        }
+    }
+    p
+}
+
+fn night_portion(params: MethodParams) -> (f64, f64) {
+    match params.high_latitude_rule {
+        .MiddleOfTheNight => (0.5, 0.5),
+        .SeventhOfTheNight => (1.0 / 7.0, 1.0 / 7.0),
+        .TwilightAngle => (params.fajr_angle / 60.0, params.isha_angle / 60.0),
+    }
+}
+
+fn round_minute(ts: i64, rounding: Rounding) -> i64 {
+    let s = ts % 60i64
+    let sec = if s < 0i64 { s + 60i64 } else { s }
+    match rounding {
+        .None => ts
+        .Up => ts + (60i64 - sec)
+        .Nearest => if sec >= 30i64 { ts + (60i64 - sec) } else { ts - sec }
+    }
+}
+
+fn calc_fajr(
+    params: MethodParams,
+    date: nanoprayer.calendar.Date,
+    st: nanoprayer.astro.SolarTime,
+    night_secs: i64,
+    lat: f64,
+) -> i64 {
+    let fajr: Option<i64> = nanoprayer.astro.solar_time_for_angle(st, 0.0 - params.fajr_angle, false)
+    if params.method == .MoonsightingCommittee && lat >= 55.0 {
+        fajr = .Some(st.sunrise - (night_secs / 7i64))
+    }
+    let (portion, _) = night_portion(params)
+    let safe_fajr = if params.method == .MoonsightingCommittee {
+        nanoprayer.astro.season_adjusted_morning_twilight(lat, date, st.sunrise)
+    } else {
+        st.sunrise - (portion * night_secs.to_f64()).to_i64()
+    }
+    let chosen = match fajr {
+        .Some(v) => if v > safe_fajr { v } else { safe_fajr },
+        .None => safe_fajr,
+    }
+    chosen + params.adjustments.fajr * 60i64
+}
+
+fn calc_isha(
+    params: MethodParams,
+    date: nanoprayer.calendar.Date,
+    st: nanoprayer.astro.SolarTime,
+    night_secs: i64,
+    lat: f64,
+) -> i64 {
+    let result: i64 = 0i64
+    if params.isha_interval > 0i64 {
+        result = st.sunset + params.isha_interval * 60i64
+    } else {
+        let isha: Option<i64> = nanoprayer.astro.solar_time_for_angle(st, 0.0 - params.isha_angle, true)
+        if params.method == .MoonsightingCommittee && lat >= 55.0 {
+            isha = .Some(st.sunset + (night_secs / 7i64))
+        }
+        let (_, portion) = night_portion(params)
+        let safe_isha = if params.method == .MoonsightingCommittee {
+            nanoprayer.astro.season_adjusted_evening_twilight(lat, date, st.sunset, 0u8)
+        } else {
+            st.sunset + (portion * night_secs.to_f64()).to_i64()
+        }
+        result = match isha {
+            .Some(v) => if v < safe_isha { v } else { safe_isha },
+            .None => safe_isha,
+        }
+    }
+    result + params.adjustments.isha * 60i64
+}
+
+/// Method-adjusted prayer instants for one civil date at coordinates.
+@derive(Copy, Show)
+pub struct RawSchedule {
+    pub date: nanoprayer.calendar.Date
+    pub fajr: i64
+    pub sunrise: i64
+    pub dhuhr: i64
+    pub asr: i64
+    pub maghrib: i64
+    pub isha: i64
+    pub sunset: i64
+    pub middle_of_night: i64
+    pub last_third: i64
+    pub fajr_tomorrow: i64
+}
+
+pub fn RawSchedule.time(s: RawSchedule, p: Prayer) -> i64 {
+    match p {
+        .Fajr => s.fajr, .Sunrise => s.sunrise, .Dhuhr => s.dhuhr,
+        .Asr => s.asr, .Maghrib => s.maghrib, .Isha => s.isha,
+    }
+}
+
+/// Calculate the raw schedule. Mirrors the fallible Rust schedule: returns .None
+/// when the sun has no rise/set transit at this latitude on any required day.
+pub fn raw_schedule(
+    date: nanoprayer.calendar.Date,
+    geo: nanoprayer.astro.Geo,
+    opts: Options,
+) -> Option<RawSchedule> {
+    if !(geo.lat >= -90.0 && geo.lat <= 90.0 && geo.lng >= -180.0 && geo.lng <= 180.0) {
+        return .None
+    }
+    let params = params_for(opts)
+    let st = nanoprayer.astro.solar_time_new(date, geo)?
+    let day1 = nanoprayer.calendar.add_days(date, 1i64)
+    let day2 = nanoprayer.calendar.add_days(date, 2i64)
+    let st1 = nanoprayer.astro.solar_time_new(day1, geo)?
+    let st2 = nanoprayer.astro.solar_time_new(day2, geo)?
+    let night = st1.sunrise - st.sunset
+
+    let asr_base = nanoprayer.astro.solar_time_afternoon(
+        st,
+        match params.madhab { .Shafi => 1.0, .Hanafi => 2.0 },
+    )?
+
+    let fajr_final = round_minute(calc_fajr(params, date, st, night, geo.lat), params.rounding)
+    let sunrise_final = round_minute(st.sunrise + params.adjustments.sunrise * 60i64, params.rounding)
+    let dhuhr_final = round_minute(st.transit + params.adjustments.dhuhr * 60i64, params.rounding)
+    let asr_final = round_minute(asr_base + params.adjustments.asr * 60i64, params.rounding)
+    let maghrib_final = round_minute(st.sunset + params.adjustments.maghrib * 60i64, params.rounding)
+    let isha_final = round_minute(calc_isha(params, date, st, night, geo.lat), params.rounding)
+
+    // Qiyam: schedule.rs receives tomorrow's SolarTime and tomorrow's date. It then
+    // computes the following day's solar time for the night length used by Fajr.
+    let night2 = st2.sunrise - st1.sunset
+    let fajr_tomorrow = round_minute(calc_fajr(params, day1, st1, night2, geo.lat), params.rounding)
+    let night_duration = fajr_tomorrow - maghrib_final
+    let middle_of_night = round_minute(maghrib_final + night_duration / 2i64, .Nearest)
+    let last_third = round_minute(
+        maghrib_final + (night_duration.to_f64() * (2.0 / 3.0)).to_i64(),
+        .Nearest,
+    )
+
+    .Some(RawSchedule {
+        date
+        fajr: fajr_final
+        sunrise: sunrise_final
+        dhuhr: dhuhr_final
+        asr: asr_final
+        maghrib: maghrib_final
+        isha: isha_final
+        sunset: st.sunset
+        middle_of_night
+        last_third
+        fajr_tomorrow
+    })
+}

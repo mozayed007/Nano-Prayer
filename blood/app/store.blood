@@ -1,0 +1,452 @@
+/// Small self-contained settings persistence in %APPDATA%\NanoPrayer.
+///
+/// The format is line-based `key=value` text written and parsed in pure Blood;
+/// it keeps the app dependency-free while preserving preferences across launches.
+namespace nanoprayer.app.store
+
+fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("APPDATA") is .Some(base) {
+        .Some("${base}/NanoPrayer")
+    } else {
+        .None
+    }
+}
+
+fn parse_bool(v: str) -> bool {
+    v == "1" || v == "true"
+}
+
+fn clamp_pct(v: i64) -> i64 {
+    if v < 0i64 { 0i64 } else if v > 100i64 { 100i64 } else { v }
+}
+
+/// Escapes `%`, `|`, `\n`, and `\r` for pipe-delimited single-line fields while
+/// keeping Windows backslashes and plain text backwards-compatible.
+pub fn escape_field(s: str) -> str {
+    let out: Vec<str> = []
+    let n = s.len()
+    let start = 0u64
+    let i = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == '%' || b == '|' || b == '\n' || b == '\r' {
+            if i > start { out.push(s[start..i].clone()) }
+            if b == '%' { out.push("%25") }
+            else if b == '|' { out.push("%7C") }
+            else if b == '\n' { out.push("%0A") }
+            else { out.push("%0D") }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start == 0u64 { return s.clone() }
+    if start < n { out.push(s[start..n].clone()) }
+    std.text.join(out, "")
+}
+
+/// Reverses `escape_field`. Leaves unknown `%` sequences intact for backwards compatibility.
+pub fn unescape_field(s: str) -> str {
+    let out: Vec<str> = []
+    let n = s.len()
+    let start = 0u64
+    let i = 0u64
+    while i < n {
+        if s.byte(i) == '%' && i + 2u64 < n {
+            let b1 = s.byte(i + 1u64)
+            let b2 = s.byte(i + 2u64)
+            let repl = ""
+            if b1 == '2' && b2 == '5' { repl = "%" }
+            else if b1 == '7' && (b2 == 'C' || b2 == 'c') { repl = "|" }
+            else if b1 == '0' && (b2 == 'A' || b2 == 'a') { repl = "\n" }
+            else if b1 == '0' && (b2 == 'D' || b2 == 'd') { repl = "\r" }
+            if repl != "" {
+                if i > start { out.push(s[start..i].clone()) }
+                out.push(repl)
+                i += 3u64
+                start = i
+                continue
+            }
+        }
+        i += 1u64
+    }
+    if start == 0u64 { return s.clone() }
+    if start < n { out.push(s[start..n].clone()) }
+    std.text.join(out, "")
+}
+
+fn split_first_byte(s: str, sep: u8) -> Option<(str, str)> {
+    let n = s.len()
+    for i in 0u64..n {
+        if s.byte(i) == sep {
+            return .Some((s[0u64..i].clone(), s[i + 1u64..n].clone()))
+        }
+    }
+    .None
+}
+
+pub fn deserialize(mut s: nanoprayer.app.AppState, text: str) {
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line == "" || line.starts_with("#") { continue }
+        if split_first_byte(line, '=') is .Some((raw_key, raw_val)) {
+            let key = raw_key.trim()
+            let val = raw_val.trim()
+            apply_line(mut s, key, val)
+        }
+    }
+    if s.city_index >= s.cities.len() { s.city_index = 0u64 }
+    if s.stats_date.year == 1970i32 {
+        let c = s.cities[s.city_index]
+        s.stats_date = nanoprayer.zone.local_date(c.timezone, s.now)
+    }
+    nanoprayer.app.ensure_sound_paths(mut s)
+    // Validate saved city list against the city table (including a detected custom city).
+    let clean: Vec<u64> = []
+    for i in 0..s.saved.len() {
+        let idx = s.saved[i]
+        if idx < s.cities.len() {
+            let dup = false
+            for j in 0..clean.len() {
+                if clean[j] == idx { dup = true }
+            }
+            if !dup { clean.push(idx) }
+        }
+    }
+    if clean.len() == 0u64 {
+        if s.city_index >= s.cities.len() { s.city_index = 0u64 }
+        clean.push(s.city_index)
+    }
+    s.saved = clean
+    if s.city_index >= s.cities.len() { s.city_index = s.saved[0] }
+    let has_active = false
+    for i in 0..s.saved.len() {
+        if s.saved[i] == s.city_index { has_active = true }
+    }
+    if !has_active { s.saved.push(s.city_index) }
+    s.stats_total = nanoprayer.statistics.mask_count(nanoprayer.statistics.mask_of(s.completed))
+}
+
+pub fn load(mut s: nanoprayer.app.AppState) needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir() ?? { return }
+    let path = "${dir}/settings.conf"
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return }
+    deserialize(mut s, text)
+}
+
+fn apply_reminder(mut s: nanoprayer.app.AppState, val: str) {
+    let f = val.split("|")
+    if f.len() < 11u64 { return }
+    let slot = std.num.parse_i64(f[0]) ?? -1i64
+    if slot < 0i64 || slot > 6i64 { return }
+    let cfg = nanoprayer.reminders.ReminderConfig {
+        enabled: parse_bool(f[1])
+        before_enabled: parse_bool(f[2])
+        minutes_before: std.num.parse_i64(f[3]) ?? 15i64
+        play_sound_before: parse_bool(f[4])
+        play_adhan: parse_bool(f[5])
+        after_enabled: parse_bool(f[6])
+        minutes_after: std.num.parse_i64(f[7]) ?? 5i64
+        play_sound_after: parse_bool(f[8])
+        volume: clamp_pct(std.num.parse_i64(f[9]) ?? 70i64).to_f32() / 100.0f32
+        show_notification: parse_bool(f[10])
+    }
+    s.reminders[slot.to_u64()] = cfg
+}
+
+fn apply_agenda(mut s: nanoprayer.app.AppState, val: str) {
+    let f = val.split("|")
+    if f.len() < 16u64 { return }
+    let id = std.num.parse_i64(f[0]) ?? 0i64
+    let kind_ix = std.num.parse_i64(f[4]) ?? 0i64
+    let cal_ix = std.num.parse_i64(f[5]) ?? 0i64
+    let year = std.num.parse_i64(f[6]) ?? 2026i64
+    let month = std.num.parse_i64(f[7]) ?? 1i64
+    let day = std.num.parse_i64(f[8]) ?? 1i64
+    let minute = std.num.parse_i64(f[9]) ?? 540i64
+    let timing_ix = std.num.parse_i64(f[10]) ?? 0i64
+    let fajr_offset = std.num.parse_i64(f[11]) ?? -30i64
+    let rec_ix = std.num.parse_i64(f[12]) ?? 0i64
+    let sound = std.num.parse_i64(f[15]) ?? 0i64
+    let sp_raw = unescape_field(f[14])
+    let sound_path = if sp_raw == "0" { "".clone() } else { sp_raw }
+    let item = nanoprayer.agenda.Item {
+        id: id.to_u64()
+        title: unescape_field(f[1])
+        enabled: parse_bool(f[2])
+        done: parse_bool(f[3])
+        kind: if kind_ix == 1i64 { .Alarm } else { .Event }
+        calendar: if cal_ix == 1i64 { .Hijri } else { .Gregorian }
+        year: year.to_i32()
+        month: month.to_u8()
+        day: day.to_u8()
+        time_minute: minute
+        timing: if timing_ix == 1i64 { .BeforeFajr } else { .Fixed }
+        fajr_offset
+        recurrence: match rec_ix { 1i64 => .Daily, 2i64 => .Weekly, 3i64 => .Yearly, _ => .Once }
+        play_sound: parse_bool(f[13])
+        sound: sound.to_u8()
+        sound_path
+    }
+    s.agenda.push(item)
+}
+
+fn apply_line(mut s: nanoprayer.app.AppState, key: str, val: str) {
+    if key == "city" {
+        let idx = std.num.parse_i64(val) ?? 6i64
+        if idx >= 0i64 { s.city_index = idx.to_u64() }
+    } else if key == "method" {
+        if nanoprayer.prayer.CalculationMethod.parse(val) is .Some(m) { s.settings.method = m }
+    } else if key == "madhab" {
+        s.settings.madhab = if val == "hanafi" { .Hanafi } else { .Shafi }
+    } else if key == "high_latitude" {
+        if nanoprayer.prayer.HighLatitudeRule.parse(val) is .Some(r) { s.settings.high_latitude_rule = r }
+    } else if key == "adj_fajr" {
+        s.settings.adjustments.fajr = std.num.parse_i64(val) ?? 0i64
+    } else if key == "adj_sunrise" {
+        s.settings.adjustments.sunrise = std.num.parse_i64(val) ?? 0i64
+    } else if key == "adj_dhuhr" {
+        s.settings.adjustments.dhuhr = std.num.parse_i64(val) ?? 0i64
+    } else if key == "adj_asr" {
+        s.settings.adjustments.asr = std.num.parse_i64(val) ?? 0i64
+    } else if key == "adj_maghrib" {
+        s.settings.adjustments.maghrib = std.num.parse_i64(val) ?? 0i64
+    } else if key == "adj_isha" {
+        s.settings.adjustments.isha = std.num.parse_i64(val) ?? 0i64
+    } else if key == "hijri_offset" {
+        s.settings.hijri_offset = std.num.parse_i64(val) ?? 0i64
+    } else if key == "qiyam_offset" {
+        s.settings.qiyam_offset = std.num.parse_i64(val) ?? 0i64
+    } else if key == "show_hijri" {
+        s.settings.show_hijri = parse_bool(val)
+    } else if key == "show_arabic" {
+        s.settings.show_arabic = parse_bool(val)
+    } else if key == "theme" {
+        s.theme = if val == "light" { .Light } else if val == "system" { .System } else { .Dark }
+    } else if key == "clock" {
+        s.clock = if val == "24" { .Hour24 } else { .Hour12 }
+    } else if key == "preset" {
+        s.schedule_preset = if val == "30" { .Thirty } else if val == "60" { .Sixty } else if val == "custom" { .Custom } else { .Fifteen }
+    } else if key == "completed" {
+        let bits = std.num.parse_i64(val) ?? 0i64
+        for i in 0..6u64 {
+            s.completed[i] = ((bits >> i.to_i64()) & 1i64) == 1i64
+        }
+    } else if key == "stats_date" {
+        if nanoprayer.agenda.parse_date(val) is .Some(d) { s.stats_date = d }
+    } else if key == "day" {
+        let f = val.split("|")
+        if f.len() >= 2u64 {
+            if nanoprayer.agenda.parse_date(f[0]) is .Some(d) {
+                let mask = (std.num.parse_i64(f[1]) ?? 0i64).to_u8()
+                nanoprayer.statistics.upsert(mut s.history, d, mask)
+            }
+        }
+    } else if key == "language" {
+        s.language = nanoprayer.app.i18n.normalize(val).clone()
+    } else if key == "accent_index" {
+        let ix = std.num.parse_i64(val) ?? 0i64
+        if ix >= 0i64 && ix < 6i64 { s.accent_index = ix.to_u64() }
+    } else if key == "accent_hex" {
+        if nanoprayer.app.normalize_hex(val) is .Some(valid) {
+            s.accent_hex = valid.clone()
+            s.accent_hex_draft = valid
+        }
+    } else if key == "gradient_start" {
+        if nanoprayer.app.normalize_hex(val) is .Some(valid) {
+            s.gradient_start = valid.clone()
+            s.gradient_start_draft = valid
+        }
+    } else if key == "gradient_end" {
+        if nanoprayer.app.normalize_hex(val) is .Some(valid) {
+            s.gradient_end = valid.clone()
+            s.gradient_end_draft = valid
+        }
+    } else if key == "elevation" {
+        s.elevation = parse_bool(val)
+    } else if key == "gradient" {
+        s.gradient = parse_bool(val)
+    } else if key == "saved" {
+        let parts = val.split(",")
+        let out: Vec<u64> = []
+        for i in 0..parts.len() {
+            let idx = std.num.parse_i64(parts[i].trim()) ?? -1i64
+            if idx >= 0i64 { out.push(idx.to_u64()) }
+        }
+        if out.len() > 0u64 { s.saved = out }
+    } else if key == "custom_city" {
+        let f = val.split("|")
+        if f.len() >= 7u64 && f[0] == "1" {
+            let lat = std.num.parse_f64(f[4]) ?? 0.0
+            let lng = std.num.parse_f64(f[5]) ?? 0.0
+            s.cities.push(nanoprayer.cities.City {
+                name: f[1].clone()
+                country: f[2].clone()
+                country_code: f[3].clone()
+                latitude: lat
+                longitude: lng
+                timezone: f[6].clone()
+            })
+            s.custom_city_index = (s.cities.len() - 1u64).to_i64()
+        }
+    } else if key == "custom_adhan" {
+        if split_first_byte(val, '|') is .Some((slot_s, path_s)) {
+            let slot = std.num.parse_i64(slot_s) ?? -1i64
+            if slot >= 0i64 && slot <= 6i64 {
+                nanoprayer.app.ensure_sound_paths(mut s)
+                s.custom_adhan[slot.to_u64()] = unescape_field(path_s)
+            }
+        }
+    } else if key == "custom_reminder" {
+        if split_first_byte(val, '|') is .Some((slot_s, path_s)) {
+            let slot = std.num.parse_i64(slot_s) ?? -1i64
+            if slot >= 0i64 && slot <= 6i64 {
+                nanoprayer.app.ensure_sound_paths(mut s)
+                s.custom_reminder[slot.to_u64()] = unescape_field(path_s)
+            }
+        }
+    } else if key == "hijri_auto_align" {
+        s.hijri_auto_align = parse_bool(val)
+    } else if key == "hijri_align_attempt_date" {
+        s.hijri_align_attempt_date = val.clone()
+    } else if key == "alarm_delivery" {
+        s.alarm_delivered.push(val.clone())
+    } else if key == "font_scale" {
+        let pct = std.num.parse_i64(val) ?? 100i64
+        s.font_scale = pct.to_f32() / 100.0f32
+    } else if key == "global_volume" {
+        s.global_volume = clamp_pct(std.num.parse_i64(val) ?? 70i64).to_f32() / 100.0f32
+    } else if key == "notifications_enabled" {
+        s.notifications_enabled = parse_bool(val)
+    } else if key == "notif_show_time" {
+        s.notification_show_time = parse_bool(val)
+    } else if key == "notif_show_countdown" {
+        s.notification_show_countdown = parse_bool(val)
+    } else if key == "notif_play_sound" {
+        s.notification_play_sound = parse_bool(val)
+    } else if key == "quiet_enabled" {
+        s.quiet_enabled = parse_bool(val)
+    } else if key == "quiet_start" {
+        let h = std.num.parse_i64(val) ?? 22i64
+        if h >= 0i64 && h < 24i64 { s.quiet_start = h.to_u8() }
+    } else if key == "quiet_end" {
+        let h = std.num.parse_i64(val) ?? 6i64
+        if h >= 0i64 && h < 24i64 { s.quiet_end = h.to_u8() }
+    } else if key == "muted" {
+        s.muted = parse_bool(val)
+    } else if key == "minimize_to_tray" {
+        s.minimize_to_tray = parse_bool(val)
+    } else if key == "start_minimized" {
+        s.start_minimized = parse_bool(val)
+    } else if key == "auto_start" {
+        s.auto_start = parse_bool(val)
+    } else if key == "auto_update_check" {
+        s.auto_update_check = parse_bool(val)
+    } else if key == "selected_reminder" {
+        let slot = std.num.parse_i64(val) ?? 0i64
+        if slot >= 0i64 && slot <= 6i64 { s.selected_reminder = slot.to_u8() }
+    } else if key == "reminder" {
+        apply_reminder(mut s, val)
+    } else if key == "agenda" {
+        apply_agenda(mut s, val)
+    }
+}
+
+pub fn serialize(s: nanoprayer.app.AppState) -> str {
+    let out: Vec<str> = []
+    out.push("# NanoPrayer Blood settings")
+    out.push("city=${s.city_index}")
+    out.push("method=${nanoprayer.prayer.CalculationMethod.key(s.settings.method)}")
+    out.push("madhab=${if s.settings.madhab == .Hanafi { "hanafi" } else { "shafi" }}")
+    out.push("high_latitude=${nanoprayer.prayer.HighLatitudeRule.key(s.settings.high_latitude_rule)}")
+    out.push("adj_fajr=${s.settings.adjustments.fajr}")
+    out.push("adj_sunrise=${s.settings.adjustments.sunrise}")
+    out.push("adj_dhuhr=${s.settings.adjustments.dhuhr}")
+    out.push("adj_asr=${s.settings.adjustments.asr}")
+    out.push("adj_maghrib=${s.settings.adjustments.maghrib}")
+    out.push("adj_isha=${s.settings.adjustments.isha}")
+    out.push("hijri_offset=${s.settings.hijri_offset}")
+    out.push("qiyam_offset=${s.settings.qiyam_offset}")
+    out.push("show_hijri=${if s.settings.show_hijri { "1" } else { "0" }}")
+    out.push("show_arabic=${if s.settings.show_arabic { "1" } else { "0" }}")
+    out.push("theme=${match s.theme { .Light => "light", .Dark => "dark", .System => "system" }}")
+    out.push("clock=${if s.clock == .Hour24 { "24" } else { "12" }}")
+    out.push("preset=${match s.schedule_preset { .Fifteen => "15", .Thirty => "30", .Sixty => "60", .Custom => "custom" }}")
+    out.push("language=${s.language}")
+    out.push("accent_index=${s.accent_index}")
+    out.push("accent_hex=${s.accent_hex}")
+    out.push("gradient=${if s.gradient { "1" } else { "0" }}")
+    out.push("gradient_start=${s.gradient_start}")
+    out.push("gradient_end=${s.gradient_end}")
+    out.push("elevation=${if s.elevation { "1" } else { "0" }}")
+    let saved_txt: Vec<str> = []
+    for i in 0..s.saved.len() { saved_txt.push(std.text.show(s.saved[i])) }
+    out.push("saved=${std.text.join(saved_txt, ",")}")
+    if s.custom_city_index >= 0i64 && s.custom_city_index.to_u64() < s.cities.len() {
+        let cc = s.cities[s.custom_city_index.to_u64()]
+        out.push("custom_city=1|${cc.name}|${cc.country}|${cc.country_code}|${cc.latitude}|${cc.longitude}|${cc.timezone}")
+    }
+    out.push("hijri_auto_align=${if s.hijri_auto_align { "1" } else { "0" }}")
+    out.push("hijri_align_attempt_date=${s.hijri_align_attempt_date}")
+    out.push("font_scale=${(s.font_scale * 100.0f32).round().to_i64()}")
+    out.push("global_volume=${(s.global_volume * 100.0f32).round().to_i64()}")
+    out.push("notifications_enabled=${if s.notifications_enabled { "1" } else { "0" }}")
+    out.push("notif_show_time=${if s.notification_show_time { "1" } else { "0" }}")
+    out.push("notif_show_countdown=${if s.notification_show_countdown { "1" } else { "0" }}")
+    out.push("notif_play_sound=${if s.notification_play_sound { "1" } else { "0" }}")
+    out.push("quiet_enabled=${if s.quiet_enabled { "1" } else { "0" }}")
+    out.push("quiet_start=${s.quiet_start}")
+    out.push("quiet_end=${s.quiet_end}")
+    out.push("muted=${if s.muted { "1" } else { "0" }}")
+    out.push("minimize_to_tray=${if s.minimize_to_tray { "1" } else { "0" }}")
+    out.push("start_minimized=${if s.start_minimized { "1" } else { "0" }}")
+    out.push("auto_start=${if s.auto_start { "1" } else { "0" }}")
+    out.push("auto_update_check=${if s.auto_update_check { "1" } else { "0" }}")
+    out.push("selected_reminder=${s.selected_reminder}")
+    for i in 0..7u64 {
+        let r = s.reminders[i]
+        out.push("reminder=${i}|${if r.enabled { "1" } else { "0" }}|${if r.before_enabled { "1" } else { "0" }}|${r.minutes_before}|${if r.play_sound_before { "1" } else { "0" }}|${if r.play_adhan { "1" } else { "0" }}|${if r.after_enabled { "1" } else { "0" }}|${r.minutes_after}|${if r.play_sound_after { "1" } else { "0" }}|${(r.volume * 100.0f32).round().to_i64()}|${if r.show_notification { "1" } else { "0" }}")
+    }
+    for i in 0..s.custom_adhan.len() {
+        if s.custom_adhan[i] != "" { out.push("custom_adhan=${i}|${escape_field(s.custom_adhan[i])}") }
+    }
+    for i in 0..s.custom_reminder.len() {
+        if s.custom_reminder[i] != "" { out.push("custom_reminder=${i}|${escape_field(s.custom_reminder[i])}") }
+    }
+    let bits = 0i64
+    for i in 0..6u64 {
+        if s.completed[i] { bits |= (1i64 << i.to_i64()) }
+    }
+    out.push("completed=${bits}")
+    out.push("stats_date=${nanoprayer.agenda.format_iso(s.stats_date)}")
+    for i in 0..s.history.len() {
+        let h = s.history[i]
+        out.push("day=${nanoprayer.agenda.format_iso(h.date)}|${h.mask}")
+    }
+    for i in 0..s.agenda.len() {
+        let a = s.agenda[i]
+        let kind_ix = if a.kind == .Alarm { 1i64 } else { 0i64 }
+        let cal_ix = if a.calendar == .Hijri { 1i64 } else { 0i64 }
+        let timing_ix = if a.timing == .BeforeFajr { 1i64 } else { 0i64 }
+        let rec_ix = match a.recurrence { .Daily => 1i64, .Weekly => 2i64, .Yearly => 3i64, .Once => 0i64 }
+        out.push("agenda=${a.id}|${escape_field(a.title)}|${if a.enabled { "1" } else { "0" }}|${if a.done { "1" } else { "0" }}|${kind_ix}|${cal_ix}|${a.year}|${a.month}|${a.day}|${a.time_minute}|${timing_ix}|${a.fajr_offset}|${rec_ix}|${if a.play_sound { "1" } else { "0" }}|${escape_field(a.sound_path)}|${a.sound}")
+    }
+    for i in 0..s.alarm_delivered.len() {
+        out.push("alarm_delivery=${s.alarm_delivered[i]}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// Persists settings to `%APPDATA%/NanoPrayer/settings.conf`.
+/// Returns `.None` on success or `.Some(error_message)` on failure.
+pub fn save(s: nanoprayer.app.AppState) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = config_dir() ?? { return .Some("Could not locate APPDATA directory.".clone()) }
+    let _ = std.sys.Fs.make_dir_all(dir) ?? ()
+    let text = serialize(s)
+    try {
+        std.sys.write_text("${dir}/settings.conf", text)?
+        .None
+    } catch {
+        _ => .Some("Could not save settings to disk.".clone())
+    }
+}

@@ -1,0 +1,780 @@
+/// The Calendar page: Gregorian month grid with Hijri dates and selected-day detail.
+namespace nanoprayer.app.calendar_view
+
+fn tx(lang: str, key: str, fallback: str) -> str {
+    let value = nanoprayer.app.i18n.tr(lang, key)
+    if value == "" || value == key { fallback.clone() } else { value }
+}
+
+fn prayer_at(i: u64) -> nanoprayer.prayer.Prayer {
+    match i {
+        0u64 => .Fajr, 1u64 => .Sunrise, 2u64 => .Dhuhr,
+        3u64 => .Asr, 4u64 => .Maghrib, _ => .Isha,
+    }
+}
+
+fn prayer_label(lang: str, p: nanoprayer.prayer.Prayer) -> str {
+    let key = match p {
+        .Fajr => "prayerFajr",
+        .Sunrise => "prayerSunrise",
+        .Dhuhr => "prayerDhuhr",
+        .Asr => "prayerAsr",
+        .Maghrib => "prayerMaghrib",
+        .Isha => "prayerIsha",
+    }
+    tx(lang, key, nanoprayer.prayer.Prayer.name(p))
+}
+
+fn kind_label(lang: str, k: nanoprayer.agenda.Kind) -> str {
+    if k == .Alarm {
+        tx(lang, "cal_alarm", "Alarm")
+    } else {
+        tx(lang, "cal_event", "Event")
+    }
+}
+
+fn recurrence_label(lang: str, r: nanoprayer.agenda.Recurrence) -> str {
+    match r {
+        .Once => tx(lang, "cal_once", "Once"),
+        .Daily => tx(lang, "cal_daily", "Daily"),
+        .Weekly => tx(lang, "cal_weekly", "Weekly"),
+        .Yearly => tx(lang, "cal_yearly", "Yearly"),
+    }
+}
+
+fn offset_label(lang: str, mins: i64) -> str {
+    if mins <= 0i64 {
+        return tx(lang, "cal_atFajr", "At Fajr")
+    }
+    let template = tx(lang, "cal_offsetLabel", "{minutes} min before Fajr")
+    let parts = template.split("{minutes}")
+    if parts.len() < 2u64 {
+        return template
+    }
+    let out: Vec<str> = []
+    out.push(parts[0].clone())
+    out.push(std.text.show(mins))
+    out.push(parts[1].clone())
+    for i in 2u64..parts.len() {
+        out.push("{minutes}".clone())
+        out.push(parts[i].clone())
+    }
+    std.text.join(out, "")
+}
+
+fn civil_date_label(lang: str, d: nanoprayer.calendar.Date) -> str {
+    let wd = nanoprayer.app.i18n.weekday_name(lang, nanoprayer.calendar.weekday_mon0(d).to_u64())
+    let mon = nanoprayer.app.i18n.civil_month_name(lang, d.month)
+    "${wd} ${d.day} ${mon} ${d.year}"
+}
+
+fn hijri_date_label(lang: str, h: nanoprayer.calendar.HijriDate) -> str {
+    "${h.day} ${nanoprayer.app.i18n.hijri_month_name(lang, h.month)} ${h.year}"
+}
+
+fn dot(mut v: ui.View<nanoprayer.app.Msg>, key: str, size: f32, ink: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(ink)
+        corners: .Circle
+    })
+    v.rect(key, ui.Box {
+        w: .Fixed { pt: size }
+        h: .Fixed { pt: size }
+        style: st
+    })
+}
+
+fn card_style(mut v: ui.View<nanoprayer.app.Msg>, pal: nanoprayer.app.widgets.Palette) -> ui.StyleId {
+    let base = nanoprayer.app.widgets.surface_style(pal, 16.0)
+    v.style(ui.Style { pad: ui.Insets.all(16.0), ..base })
+}
+
+fn fmt_minute(minute: i64, clock: nanoprayer.model.ClockFormat) -> str {
+    let total = if minute < 0i64 { 0i64 } else { minute }
+    let h = (total / 60i64) % 24i64
+    let m = total % 60i64
+    let out: Vec<str> = []
+    if clock == .Hour24 {
+        if h < 10i64 { out.push("0") }
+        out.push(std.text.show(h))
+    } else {
+        let h12 = if h % 12i64 == 0i64 { 12i64 } else { h % 12i64 }
+        out.push(std.text.show(h12))
+    }
+    out.push(":")
+    if m < 10i64 { out.push("0") }
+    out.push(std.text.show(m))
+    if clock == .Hour12 {
+        out.push(if h < 12i64 { " AM" } else { " PM" })
+    }
+    std.text.join(out, "")
+}
+
+fn agenda_when(item: nanoprayer.agenda.Item, clock: nanoprayer.model.ClockFormat, lang: str) -> str {
+    if item.timing == .BeforeFajr {
+        let mins = if item.fajr_offset < 0i64 { -item.fajr_offset } else { item.fajr_offset }
+        offset_label(lang, mins)
+    } else if item.kind == .Event && item.time_minute < 0i64 {
+        "".clone()
+    } else {
+        fmt_minute(item.time_minute, clock)
+    }
+}
+
+fn mini_badge(mut v: ui.View<nanoprayer.app.Msg>, key: str, label: str, ink: ui.Color, bg: ui.Color) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 6.0
+        corners: .Rounded
+        pad: ui.Insets.xy(6.0, 2.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st }, |mut v| {
+        v.text("t", label, v.style(ui.Style {
+            font: ui.Font.sized(8.0, ui.FACE_SEMIBOLD)
+            color: .Some(ink)
+        }))
+    })
+}
+
+fn agenda_item_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    index: u64,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let item = s.agenda[index]
+    let lang = s.language
+    let kind_text = kind_label(lang, item.kind)
+    let rec_text = recurrence_label(lang, item.recurrence)
+    let when_text = agenda_when(item, s.clock, lang)
+    let row_st = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        hover_bg: .Some(pal.raised)
+        radius: 10.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.border)
+        hover_border: .Some(pal.accent_border)
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+    v.row("cal-agenda-${index}", ui.Box {
+        w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: row_st
+    }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.OpenAgendaEditor { index })
+        v.col("cal-agenda-text-${index}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("title", item.title, v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+                text_trim: ui.TextTrim.Cap
+            }))
+            v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                mini_badge(
+                    mut v, "kind",
+                    kind_text,
+                    if item.kind == .Alarm { pal.gold } else { pal.accent },
+                    pal.raised,
+                )
+                mini_badge(mut v, "rec", rec_text, pal.muted, pal.raised)
+                if when_text != "" {
+                    v.text("when", when_text, v.style(ui.Style {
+                        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.accent)
+                        text_trim: ui.TextTrim.Cap
+                    }))
+                }
+            })
+        })
+        nanoprayer.app.widgets.chevron_right(mut v, "chev", pal.muted)
+    })
+}
+
+fn nav_button(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    glyph: str,
+    active: bool,
+    forward: bool,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.surface)
+        hover_bg: .Some(if active { pal.accent_soft } else { pal.surface })
+        border_w: 1.0
+        border: .Some(pal.divider)
+        hover_border: .Some(if active { pal.accent_border } else { pal.divider })
+        radius: 8.0
+        corners: .Squircle
+    })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }
+        align: .Center, justify: .Center, style: st
+    }, |mut v| {
+        if active {
+            v.on_click(if forward { nanoprayer.app.Msg.CalendarNext } else { nanoprayer.app.Msg.CalendarPrev })
+        }
+        v.text("glyph", glyph, v.style(ui.Style {
+            font: ui.Font.sized(18.0, ui.FACE_MEDIUM)
+            color: .Some(if active { pal.text } else { pal.faint })
+            opacity: if active { 1.0 } else { 0.4 }
+        }))
+    })
+}
+
+fn header(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let lang = s.language
+    let page_title = tx(lang, "cal_calendar", "Calendar")
+    let subtitle = "${tx(lang, "cal_gregorian", "Gregorian")} · ${tx(lang, "cal_hijri", "Hijri")}"
+    let agenda_label = tx(lang, "cal_agenda", "Agenda")
+
+    v.row("cal-header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, |mut v| {
+        v.col("cal-head-left", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("h1", page_title, v.style(ui.Style {
+                font: ui.Font.sized(29.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            v.text("sub", subtitle, v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                color: .Some(pal.muted)
+            }))
+        })
+
+        let action_st = v.style(ui.Style {
+            bg: .Some(pal.surface)
+            hover_bg: .Some(pal.accent_soft)
+            border_w: 1.0
+            border: .Some(pal.divider)
+            hover_border: .Some(pal.accent_border)
+            radius: 9.0
+            corners: .Squircle
+            pad: ui.Insets.xy(12.0, 0.0)
+        })
+        v.row("cal-agenda-link", ui.Box {
+            w: .Hug, h: .Fixed { pt: 32.0 }
+            gap: 6.0, align: .Center, justify: .Center, style: action_st
+        }, |mut v| {
+            v.on_click(nanoprayer.app.Msg.Go { page: .Agenda })
+            v.text("label", agenda_label, v.style(ui.Style {
+                font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+                color: .Some(pal.text)
+            }))
+            nanoprayer.app.widgets.chevron_right(mut v, "ag-chev", pal.muted)
+        })
+    })
+}
+
+fn month_card(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    pal: nanoprayer.app.widgets.Palette,
+    today_date: nanoprayer.calendar.Date,
+) {
+    let lang = s.language
+    let week_start = nanoprayer.app.i18n.first_weekday_mon0(lang)
+    let month_title = "${nanoprayer.app.i18n.civil_month_name(lang, s.cal_month)} ${s.cal_year}"
+    let first_date = nanoprayer.calendar.Date { year: s.cal_year, month: s.cal_month, day: 1u8 }
+    let total_days_u8 = nanoprayer.calendar.days_in_month(s.cal_year, s.cal_month)
+    let last_date = nanoprayer.calendar.Date { year: s.cal_year, month: s.cal_month, day: total_days_u8 }
+    let first_h = nanoprayer.model.hijri_on(first_date, s.settings.hijri_offset)
+    let last_h = nanoprayer.model.hijri_on(last_date, s.settings.hijri_offset)
+    let first_hm = nanoprayer.app.i18n.hijri_month_name(lang, first_h.month)
+    let last_hm = nanoprayer.app.i18n.hijri_month_name(lang, last_h.month)
+    let hijri_range = if first_h.year != last_h.year {
+        "${first_hm} ${first_h.year} / ${last_hm} ${last_h.year}"
+    } else if first_h.month != last_h.month {
+        "${first_hm} / ${last_hm} ${last_h.year}"
+    } else {
+        "${first_hm} ${last_h.year}"
+    }
+    let today_label = tx(lang, "today", "Today")
+    let can_prev = s.cal_year > 1900i32 || (s.cal_year == 1900i32 && s.cal_month > 1u8)
+    let can_next = s.cal_year < 2100i32 || (s.cal_year == 2100i32 && s.cal_month < 12u8)
+
+    let card_st = card_style(mut v, pal)
+    v.col("month-card", ui.Box { w: .Fill, h: .Fill, gap: 10.0, style: card_st }, |mut v| {
+        v.row("month-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            v.col("month-titles", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                v.text("title", month_title, v.style(ui.Style {
+                    font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+                    color: .Some(pal.text)
+                }))
+                v.text("hijri-range", hijri_range, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(pal.muted)
+                }))
+            })
+            v.row("month-controls", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                nav_button(mut v, "cal-prev", "‹", can_prev, false, pal)
+                let today_st = v.style(ui.Style {
+                    bg: .Some(pal.surface)
+                    hover_bg: .Some(pal.accent_soft)
+                    border_w: 1.0
+                    border: .Some(pal.divider)
+                    hover_border: .Some(pal.accent_border)
+                    radius: 8.0
+                    corners: .Squircle
+                    pad: ui.Insets.xy(11.0, 0.0)
+                })
+                v.row("cal-today", ui.Box {
+                    w: .Hug, h: .Fixed { pt: 30.0 }
+                    align: .Center, justify: .Center, style: today_st
+                }, |mut v| {
+                    v.on_click(nanoprayer.app.Msg.CalendarToday)
+                    v.text("label", today_label, v.style(ui.Style {
+                        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                })
+                nav_button(mut v, "cal-next", "›", can_next, true, pal)
+            })
+        })
+
+        v.row("weekdays", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+            for col in 0u64..7u64 {
+                let mon0 = (week_start + col) % 7u64
+                let wd_label = nanoprayer.app.i18n.weekday_name(lang, mon0)
+                v.row_at("wd", col, ui.Box {
+                    w: .Fill, h: .Hug
+                    pad: ui.Insets { left: 6.0 }
+                }, |mut v| {
+                    v.text("label", wd_label, v.style(ui.Style {
+                        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+                        color: .Some(if mon0 == 4u64 { pal.gold } else { pal.muted })
+                        text_trim: ui.TextTrim.Cap
+                    }))
+                })
+            }
+        })
+
+        nanoprayer.app.widgets.divider(mut v, "month-div", pal)
+
+        let base_day = nanoprayer.calendar.day_number(first_date)
+        let first_wd = nanoprayer.calendar.weekday_mon0(first_date).to_u64()
+        let offset = (first_wd + 7u64 - week_start) % 7u64
+        let total_days = total_days_u8.to_i64()
+
+        v.scroll("month-scroll", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }, |mut v| {
+            for wk in 0u64..6u64 {
+                v.row_at("week", wk, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                    for col in 0u64..7u64 {
+                        let pos = wk * 7u64 + col
+                        let day_i = pos.to_i64() - offset.to_i64() + 1i64
+                        let date = nanoprayer.calendar.from_day_number(base_day + day_i - 1i64)
+                        let h = nanoprayer.model.hijri_on(date, s.settings.hijri_offset)
+                        let in_month = day_i >= 1i64 && day_i <= total_days
+                        if in_month {
+                            let day_u8 = day_i.to_u8()
+                            let obs = nanoprayer.model.observance(h)
+                            let is_sel = s.cal_year == date.year
+                                && s.cal_month == date.month
+                                && s.cal_selected == day_u8
+                            let is_today = date == today_date
+                            let cell_bg: Option<ui.Color> = if is_sel {
+                                .Some(pal.accent_soft)
+                            } else {
+                                .None
+                            }
+                            let cell_hover: Option<ui.Color> = .Some(pal.accent_soft)
+                            let cell_border = if is_sel {
+                                pal.accent
+                            } else if is_today {
+                                pal.accent_border
+                            } else {
+                                pal.divider
+                            }
+                            let hover_border = if is_sel { pal.accent } else { pal.accent_border }
+                            let cell_st = v.style(ui.Style {
+                                bg: cell_bg
+                                hover_bg: cell_hover
+                                hover_border: .Some(hover_border)
+                                border_w: if is_sel { 1.5 } else { 1.0 }
+                                border: .Some(cell_border)
+                                radius: 9.0
+                                corners: .Squircle
+                                pad: ui.Insets.xy(7.0, 6.0)
+                            })
+                            v.col_at("cell", pos, ui.Box {
+                                w: .Fill, h: .Fixed { pt: 58.0 }
+                                gap: 2.0, style: cell_st
+                            }, |mut v| {
+                                v.on_click(nanoprayer.app.Msg.CalendarPick { day: day_u8 })
+                                let agenda_count = nanoprayer.agenda.day_count(s.agenda, date, s.settings.hijri_offset)
+                                v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                                    v.text("num", "${day_u8}", v.style(ui.Style {
+                                        font: ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
+                                        color: .Some(if is_sel || is_today {
+                                            pal.accent
+                                        } else {
+                                            pal.text
+                                        })
+                                    }))
+                                    v.space()
+                                    v.text("hijri-d", "${h.day}", v.style(ui.Style {
+                                        font: ui.Font.sized(9.5, if h.day == 1u8 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                                        color: .Some(if is_sel {
+                                            pal.accent
+                                        } else if h.day == 1u8 {
+                                            pal.gold
+                                        } else {
+                                            pal.muted
+                                        })
+                                    }))
+                                })
+                                if h.day == 1u8 {
+                                    v.text("hijri-m", nanoprayer.app.i18n.hijri_month_name(lang, h.month), v.style(ui.Style {
+                                        font: ui.Font.sized(8.0, ui.FACE_MEDIUM)
+                                        color: .Some(pal.gold)
+                                        text_trim: ui.TextTrim.Cap
+                                    }))
+                                }
+                                v.space()
+                                if obs != "" || agenda_count > 0u64 {
+                                    v.row("marks", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                                        if obs != "" {
+                                            dot(mut v, "obs-dot", 5.0, pal.gold)
+                                        }
+                                        if agenda_count > 0u64 {
+                                            dot(mut v, "ag-dot", 5.0, pal.accent)
+                                        }
+                                    })
+                                }
+                            })
+                        } else {
+                            let out_st = v.style(ui.Style {
+                                bg: .None
+                                radius: 9.0
+                                corners: .Squircle
+                                pad: ui.Insets.xy(7.0, 6.0)
+                            })
+                            v.col_at("cell", pos, ui.Box {
+                                w: .Fill, h: .Fixed { pt: 58.0 }
+                                gap: 2.0, style: out_st
+                            }, |mut v| {
+                                v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+                                    v.text("num", "${date.day}", v.style(ui.Style {
+                                        font: ui.Font.sized(13.5, ui.FACE_MEDIUM)
+                                        color: .Some(pal.faint)
+                                        opacity: 0.48
+                                    }))
+                                    v.space()
+                                    v.text("hijri-d", "${h.day}", v.style(ui.Style {
+                                        font: ui.Font.sized(9.0, ui.FACE_REGULAR)
+                                        color: .Some(pal.faint)
+                                        opacity: 0.38
+                                    }))
+                                })
+                            })
+                        }
+                    }
+                })
+            }
+        })
+    })
+}
+
+fn prayer_rows(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    pal: nanoprayer.app.widgets.Palette,
+    zone: str,
+    day: nanoprayer.today.DayTimes,
+) {
+    let lang = s.language
+    v.col("times-list", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+        for i in 0u64..6u64 {
+            let p = prayer_at(i)
+            let t = day.times[i]
+            let name_label = prayer_label(lang, p)
+            let row_st = v.style(ui.Style {
+                hover_bg: .Some(pal.raised)
+                radius: 9.0
+                corners: .Squircle
+                pad: ui.Insets.xy(8.0, 0.0)
+            })
+            v.row(nanoprayer.prayer.Prayer.key(p), ui.Box {
+                w: .Fill, h: .Fixed { pt: 30.0 }
+                align: .Center, gap: 9.0, style: row_st
+            }, |mut v| {
+                let ink = if p == .Sunrise { pal.gold } else { pal.muted }
+                nanoprayer.app.widgets.prayer_icon(mut v, "icon", p, ink)
+                v.text("name", name_label, v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                    color: .Some(pal.text)
+                    text_trim: ui.TextTrim.Cap
+                }))
+                v.space()
+                v.text("time", nanoprayer.model.format_hm_clock(zone, t, s.clock), v.style(ui.Style {
+                    font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+                    color: .Some(pal.text)
+                }))
+            })
+        }
+    })
+}
+
+fn detail_card(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    pal: nanoprayer.app.widgets.Palette,
+    today_date: nanoprayer.calendar.Date,
+) {
+    let lang = s.language
+    let zone = nanoprayer.app.active_zone(s)
+    let visible_days = nanoprayer.calendar.days_in_month(s.cal_year, s.cal_month)
+    let sel_day = if s.cal_selected >= 1u8 && s.cal_selected <= visible_days {
+        s.cal_selected
+    } else {
+        1u8
+    }
+    let date = nanoprayer.calendar.Date { year: s.cal_year, month: s.cal_month, day: sel_day }
+    let sel_iso = nanoprayer.agenda.format_iso(date)
+    let is_today = date == today_date
+    let selected_cap = tx(lang, "selected", "Selected")
+    let today_cap = tx(lang, "today", "Today")
+    let date_text = civil_date_label(lang, date)
+    let times_cap = tx(lang, "prayerTimetable", "Prayer timetable")
+    let unavailable_text = tx(lang, "unavailable", "Unavailable")
+    let qiyam_title = tx(lang, "cal_qiyam", "Qiyam")
+    let qiyam_end = tx(lang, "cal_qiyamEnd", "Ends at Fajr")
+    let agenda_cap = tx(lang, "cal_agenda", "Agenda")
+    let add_label = "+ ${tx(lang, "cal_add", "Add")}"
+    let empty_text = tx(lang, "cal_noEvents", "No events or alarms for this day.")
+
+    let card_st = card_style(mut v, pal)
+    v.col("detail-card", ui.Box { w: .Fill, h: .Fill, style: card_st }, |mut v| {
+        v.scroll("detail-scroll", ui.Box { w: .Fill, h: .Fill, gap: 9.0 }, |mut v| {
+            let h = nanoprayer.model.hijri_on(date, s.settings.hijri_offset)
+            let obs = nanoprayer.model.observance(h)
+            let obs_label = nanoprayer.app.i18n.calendar_day_label(lang, obs)
+            let hijri_text = hijri_date_label(lang, h)
+            let noon_utc = nanoprayer.calendar.day_number(date) * 86_400i64 + 43_200i64
+            let phase_raw = nanoprayer.model.moon_phase_name(noon_utc)
+            let phase_label = nanoprayer.app.i18n.calendar_day_label(lang, phase_raw)
+            let moon_frac = nanoprayer.model.moon_fraction(noon_utc)
+
+            v.row("detail-top", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 10.0 }, |mut v| {
+                v.col("detail-head-copy", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                    v.row("cap-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+                        v.text("cap", selected_cap, v.style(ui.Style {
+                            font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD)
+                            color: .Some(pal.faint)
+                        }))
+                        if is_today {
+                            let pill_st = v.style(ui.Style {
+                                bg: .Some(pal.accent_soft)
+                                radius: 99.0
+                                corners: .Capsule
+                                pad: ui.Insets.xy(7.0, 2.0)
+                            })
+                            v.row("today-pill", ui.Box { w: .Hug, h: .Hug, style: pill_st }, |mut v| {
+                                v.text("t", today_cap, v.style(ui.Style {
+                                    font: ui.Font.sized(8.5, ui.FACE_BOLD)
+                                    color: .Some(pal.accent)
+                                }))
+                            })
+                        }
+                    })
+                    v.text("date", date_text, v.style(ui.Style {
+                        font: ui.Font.sized(15.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                    v.text("h-loc", hijri_text, v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                        color: .Some(pal.muted)
+                    }))
+                    if s.settings.show_arabic {
+                        let ar_visual = nanoprayer.app.widgets.shape_arabic_visual(nanoprayer.model.hijri_arabic(h))
+                        v.text("h-ar", ar_visual, v.style(ui.Style {
+                            font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+                            color: .Some(pal.gold)
+                        }))
+                    }
+                })
+                let moon_badge_st = v.style(ui.Style {
+                    bg: .Some(pal.accent_soft)
+                    border_w: 1.0
+                    border: .Some(pal.accent_border)
+                    corners: .Circle
+                })
+                v.row("moon-badge", ui.Box {
+                    w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }
+                    align: .Center, justify: .Center, style: moon_badge_st
+                }, |mut v| {
+                    nanoprayer.app.widgets.moon_phase_icon(mut v, "moon-icon", moon_frac, pal.accent)
+                })
+            })
+
+            v.row("moon-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+                nanoprayer.app.widgets.moon_phase_icon(mut v, "moon-mini", moon_frac, pal.muted)
+                v.text("name", phase_label, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                    color: .Some(pal.muted)
+                }))
+            })
+
+            if obs != "" {
+                let obs_st = v.style(ui.Style {
+                    bg: .Some(pal.accent_soft)
+                    radius: 9.0
+                    corners: .Squircle
+                    border_w: 1.0
+                    border: .Some(pal.accent_border)
+                    pad: ui.Insets.xy(10.0, 6.0)
+                })
+                v.row("obs-banner", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: obs_st }, |mut v| {
+                    dot(mut v, "obs-dot", 6.0, pal.gold)
+                    v.text("obs-text", obs_label, v.style(ui.Style {
+                        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                        text_trim: ui.TextTrim.Cap
+                    }))
+                })
+            }
+
+            nanoprayer.app.widgets.divider(mut v, "detail-div", pal)
+
+            v.col("times", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                v.text("cap", times_cap, v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+                    color: .Some(pal.text)
+                }))
+                if s.cal_day is .Some(day) {
+                    prayer_rows(mut v, s, pal, zone, day)
+                } else {
+                    let un_st = v.style(ui.Style {
+                        bg: .Some(pal.raised)
+                        radius: 10.0
+                        corners: .Squircle
+                        pad: ui.Insets.all(11.0)
+                    })
+                    v.col("unavailable", ui.Box { w: .Fill, h: .Hug, style: un_st }, |mut v| {
+                        v.text("msg", unavailable_text, v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                            color: .Some(pal.muted)
+                        }))
+                    })
+                }
+            })
+
+            let qiyam_opt: Option<nanoprayer.today.QiyamWindow> = match s.cal_day_qiyam {
+                .Some(q) => .Some(q),
+                .None => nanoprayer.app.qiyam_for_selected(s, date),
+            }
+            if qiyam_opt is .Some(q) {
+                nanoprayer.app.widgets.divider(mut v, "qiyam-div", pal)
+                let q_st = v.style(ui.Style {
+                    bg: .Some(pal.raised)
+                    radius: 11.0
+                    corners: .Squircle
+                    pad: ui.Insets.xy(10.0, 8.0)
+                })
+                v.col("qiyam", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: q_st }, |mut v| {
+                    v.row("q-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0 }, |mut v| {
+                        let q_badge = v.style(ui.Style {
+                            bg: .Some(pal.accent_soft)
+                            corners: .Circle
+                        })
+                        v.row("q-icon-box", ui.Box {
+                            w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }
+                            align: .Center, justify: .Center, style: q_badge
+                        }, |mut v| {
+                            nanoprayer.app.widgets.crescent_icon(mut v, "q-icon", 13.0, pal.accent)
+                        })
+                        v.text("q-title", qiyam_title, v.style(ui.Style {
+                            font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                            color: .Some(pal.text)
+                            text_trim: ui.TextTrim.Cap
+                        }))
+                        v.space()
+                        let start_text = nanoprayer.model.format_clock_at(q.start_utc, zone, s.clock)
+                        let end_text = nanoprayer.model.format_clock_at(q.end_utc, zone, s.clock)
+                        v.text("q-time", "${start_text} – ${end_text}", v.style(ui.Style {
+                            font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+                            color: .Some(pal.accent)
+                        }))
+                    })
+                    v.text("q-sub", qiyam_end, v.style(ui.Style {
+                        font: ui.Font.sized(9.5, ui.FACE_REGULAR)
+                        color: .Some(pal.muted)
+                    }))
+                })
+            }
+
+            nanoprayer.app.widgets.divider(mut v, "agenda-div", pal)
+            let agenda_count = nanoprayer.agenda.day_count(s.agenda, date, s.settings.hijri_offset)
+            v.col("day-agenda", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+                v.row("ag-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, |mut v| {
+                    v.text("cap", agenda_cap, v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+                        color: .Some(pal.text)
+                    }))
+                    if agenda_count > 0u64 {
+                        let count_pill = v.style(ui.Style {
+                            bg: .Some(pal.accent_soft)
+                            radius: 99.0
+                            corners: .Capsule
+                            pad: ui.Insets.xy(7.0, 2.0)
+                        })
+                        v.row("ag-count", ui.Box { w: .Hug, h: .Hug, style: count_pill }, |mut v| {
+                            v.text("t", "${agenda_count}", v.style(ui.Style {
+                                font: ui.Font.sized(8.5, ui.FACE_SEMIBOLD)
+                                color: .Some(pal.accent)
+                            }))
+                        })
+                    }
+                    v.space()
+                    let add_st = v.style(ui.Style {
+                        bg: .Some(pal.surface)
+                        hover_bg: .Some(pal.accent_soft)
+                        border_w: 1.0
+                        border: .Some(pal.divider)
+                        hover_border: .Some(pal.accent_border)
+                        radius: 8.0
+                        corners: .Squircle
+                        pad: ui.Insets.xy(9.0, 4.0)
+                    })
+                    v.row("ag-add", ui.Box { w: .Hug, h: .Hug, align: .Center, style: add_st }, |mut v| {
+                        v.on_click(nanoprayer.app.Msg.AgendaNewForDate { date_text: sel_iso.clone(), kind: 0u64 })
+                        v.text("t", add_label, v.style(ui.Style {
+                            font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD)
+                            color: .Some(pal.text)
+                        }))
+                    })
+                })
+                let any_items = false
+                for i in 0..s.agenda.len() {
+                    if nanoprayer.agenda.occurs_on(s.agenda[i], date, s.settings.hijri_offset) {
+                        any_items = true
+                        agenda_item_row(mut v, s, i, pal)
+                    }
+                }
+                if !any_items {
+                    v.text("agenda-empty", empty_text, v.style(ui.Style {
+                        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+                        color: .Some(pal.muted)
+                    }))
+                }
+            })
+        })
+    })
+}
+
+pub fn draw(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let today_date = s.stats_date
+    let cols: [ui.GridTrack; 2] = [.Fr { n: 1.65 }, .Fr { n: 1.0 }]
+
+    v.col("calendar-page", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        header(mut v, s, pal)
+        v.grid("calendar-body", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, cols, |mut v| {
+            v.col("calendar-month-col", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                month_card(mut v, s, pal, today_date)
+            })
+            v.col("calendar-detail-col", ui.Box { w: .Fill, h: .Fill, min_w: 240.0 }, |mut v| {
+                detail_card(mut v, s, pal, today_date)
+            })
+        })
+    })
+}

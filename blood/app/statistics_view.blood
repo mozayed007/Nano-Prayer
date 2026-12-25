@@ -1,0 +1,542 @@
+/// Statistics page: persisted prayer history across day, week, month, year, and all time.
+namespace nanoprayer.app.statistics_view
+
+fn tx(lang: str, key: str, fallback: str) -> str {
+    let value = nanoprayer.app.i18n.tr(lang, key)
+    if value == "" || value == key { fallback.clone() } else { value }
+}
+
+fn prayer_key(index: u64) -> str {
+    match index {
+        0u64 => "prayerFajr",
+        1u64 => "prayerSunrise",
+        2u64 => "prayerDhuhr",
+        3u64 => "prayerAsr",
+        4u64 => "prayerMaghrib",
+        _ => "prayerIsha",
+    }
+}
+
+fn prayer_label(lang: str, index: u64) -> str {
+    let fallback = match index {
+        0u64 => "Fajr",
+        1u64 => "Sunrise",
+        2u64 => "Dhuhr",
+        3u64 => "Asr",
+        4u64 => "Maghrib",
+        _ => "Isha",
+    }
+    tx(lang, prayer_key(index), fallback)
+}
+
+fn prayer_color(index: u64) -> ui.Color {
+    let hex = match index {
+        0u64 => 0x818cf8u32,
+        1u64 => 0xfbbf24u32,
+        2u64 => 0x38bdf8u32,
+        3u64 => 0xa78bfau32,
+        4u64 => 0xf87171u32,
+        _ => 0x60a5fau32,
+    }
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+fn stats_title(lang: str) -> str {
+    if lang == "en" { return "Statistics".clone() }
+    let value = nanoprayer.app.i18n.tr(lang, "stats")
+    if value == "" || value == "stats" || value == "Stats" { "Statistics".clone() } else { value }
+}
+
+fn card_style(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    pal: nanoprayer.app.widgets.Palette,
+    pad: f32,
+) -> ui.StyleId {
+    let base = nanoprayer.app.widgets.surface_style(pal, 16.0)
+    v.style(ui.Style { pad: ui.Insets.all(pad), ..base })
+}
+
+/// Percentage 0..100 with exactly one decimal followed by `%` (for example `0.0%`, `16.7%`).
+fn format_rate(rate: f32) -> str {
+    let clamped = if rate > 0.0f32 {
+        if rate > 100.0f32 { 100.0f32 } else { rate }
+    } else {
+        0.0f32
+    }
+    let raw = (clamped * 10.0f32).round().to_i64()
+    let tenths = if raw < 0i64 { 0i64 } else { raw }
+    let whole = tenths / 10i64
+    let frac = tenths % 10i64
+    "${whole}.${frac}%"
+}
+
+fn day_label(days: u64) -> str {
+    if days == 1u64 { "1 day" } else { "${days} days" }
+}
+
+fn range_text(start: nanoprayer.calendar.Date, end: nanoprayer.calendar.Date) -> str {
+    let a = nanoprayer.agenda.format_iso(start)
+    let b = nanoprayer.agenda.format_iso(end)
+    if start == end { a } else { "${a} to ${b}" }
+}
+
+fn tick_mark(mut v: ui.View<nanoprayer.app.Msg>, key: str, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: 10.0, h: 10.0 }) { mut c, _ =>
+        c.line(
+            ui.canvas.Pt.new(1.6, 5.2), ui.canvas.Pt.new(4.0, 7.6),
+            ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND },
+        )
+        c.line(
+            ui.canvas.Pt.new(4.0, 7.6), ui.canvas.Pt.new(8.4, 2.4),
+            ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND },
+        )
+    }
+}
+
+fn header(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let title = stats_title(s.language)
+    let all_active = s.stats_period % 5u64 == 4u64
+    v.row("stats-head", ui.Box { w: .Fill, h: .Hug, align: .End, gap: 12.0 }, |mut v| {
+        v.col("stats-head-text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("h1", title, v.style(ui.Style {
+                font: ui.Font.sized(29.0, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+            }))
+            v.text("sub", "Daily, weekly, monthly, and yearly completion views.", v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+            }))
+        })
+        let chip_st = v.style(ui.Style {
+            bg: if all_active { .Some(pal.accent_soft) } else { .Some(pal.surface) }
+            hover_bg: .Some(pal.accent_soft)
+            radius: 9.0
+            corners: .Squircle
+            border_w: 1.0
+            border: .Some(if all_active { pal.accent_border } else { pal.divider })
+            hover_border: .Some(pal.accent_border)
+            pad: ui.Insets.xy(12.0, 0.0)
+        })
+        v.row("all-time-toggle", ui.Box { w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: chip_st }, |mut v| {
+            v.on_click(nanoprayer.app.Msg.StatsPeriod { index: 4u64 })
+            v.text("t", "All time", v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+                color: .Some(if all_active { pal.accent } else { pal.text })
+            }))
+        })
+    })
+}
+
+fn overview_card(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    index: u64,
+    label: str,
+    start: nanoprayer.calendar.Date,
+    end: nanoprayer.calendar.Date,
+    completed: u64,
+    expected: u64,
+    rate: f32,
+    selected: u64,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let active = selected == index
+    let range = range_text(start, end)
+    let base = nanoprayer.app.widgets.surface_style(pal, 16.0)
+    let st = v.style(ui.Style {
+        bg: if active { .Some(pal.accent_soft) } else { .Some(pal.surface) }
+        hover_bg: if active { .None } else { .Some(pal.raised) }
+        border: .Some(if active { pal.accent_border } else { pal.border })
+        pad: ui.Insets.all(14.0)
+        ..base
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: st }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.StatsPeriod { index })
+        v.row("ov-top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }, |mut v| {
+            v.text("label", label, v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+                color: .Some(if active { pal.accent } else { pal.muted })
+            }))
+            v.space()
+            let pill_st = v.style(ui.Style {
+                bg: .Some(if active { pal.accent } else { pal.raised })
+                radius: 99.0
+                corners: .Capsule
+                pad: ui.Insets.xy(7.0, 2.0)
+            })
+            v.row("ov-pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: pill_st }, |mut v| {
+                v.text("v", "${completed}/${expected}", v.style(ui.Style {
+                    font: ui.Font.sized(9.0, ui.FACE_SEMIBOLD)
+                    color: .Some(if active { pal.on_accent } else { pal.muted })
+                }))
+            })
+        })
+        v.text("range", range, v.style(ui.Style {
+            font: ui.Font.sized(9.5, ui.FACE_REGULAR), color: .Some(pal.faint)
+        }))
+        v.text("rate", format_rate(rate), v.style(ui.Style {
+            font: ui.Font.sized(28.0, ui.FACE_BOLD)
+            color: .Some(pal.text)
+        }))
+        nanoprayer.app.widgets.progress_track(mut v, "ov-bar", rate / 100.0f32, pal.accent, pal, 6.0)
+    })
+}
+
+fn overview_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    lang: str,
+    selected: u64,
+    today: nanoprayer.calendar.Date,
+    week_start: nanoprayer.calendar.Date,
+    month_start: nanoprayer.calendar.Date,
+    year_start: nanoprayer.calendar.Date,
+    d_today: nanoprayer.statistics.PeriodDetail,
+    d_week: nanoprayer.statistics.PeriodDetail,
+    d_month: nanoprayer.statistics.PeriodDetail,
+    d_year: nanoprayer.statistics.PeriodDetail,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("overview-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, cols, |mut v| {
+        overview_card(
+            mut v, "ov-today", 0u64, tx(lang, "cal_daily", "Daily"), today, today,
+            d_today.completed, d_today.expected, d_today.rate, selected, pal,
+        )
+        overview_card(
+            mut v, "ov-week", 1u64, tx(lang, "cal_weekly", "Weekly"), week_start, today,
+            d_week.completed, d_week.expected, d_week.rate, selected, pal,
+        )
+        overview_card(
+            mut v, "ov-month", 2u64, "Monthly", month_start, today,
+            d_month.completed, d_month.expected, d_month.rate, selected, pal,
+        )
+        overview_card(
+            mut v, "ov-year", 3u64, tx(lang, "cal_yearly", "Yearly"), year_start, today,
+            d_year.completed, d_year.expected, d_year.rate, selected, pal,
+        )
+    })
+}
+
+fn mini_metric_card(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    key: str,
+    label: str,
+    value: str,
+    detail: str,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = card_style(mut v, pal, 14.0)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st }, |mut v| {
+        v.text("cap", label, v.style(ui.Style {
+            font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD), color: .Some(pal.muted)
+        }))
+        v.text("value", value, v.style(ui.Style {
+            font: ui.Font.sized(30.0, ui.FACE_BOLD), color: .Some(pal.text)
+        }))
+        v.text("detail", detail, v.style(ui.Style {
+            font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+        }))
+    })
+}
+
+fn mini_stats_row(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    cur: u64,
+    best: u64,
+    total_logged: u64,
+    all_completed: u64,
+    all_expected: u64,
+    all_rate: f32,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let cols: [ui.GridTrack; 4] = [.Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 }]
+    v.grid("mini-row", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, cols, |mut v| {
+        mini_metric_card(
+            mut v, "mini-cur", "CURRENT STREAK", "${cur}", "full days in a row", pal,
+        )
+        mini_metric_card(
+            mut v, "mini-best", "BEST STREAK", "${best}", "best full-day run", pal,
+        )
+        mini_metric_card(
+            mut v, "mini-total", "TOTAL LOGGED", "${total_logged}", "completed prayer entries", pal,
+        )
+        mini_metric_card(
+            mut v, "mini-all", "ALL-TIME COMPLETION", format_rate(all_rate),
+            "${all_completed}/${all_expected} due prayers", pal,
+        )
+    })
+}
+
+fn trend_rows(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    detail: nanoprayer.statistics.PeriodDetail,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    for i in 0..detail.timeline.len() {
+        let label = detail.timeline[i].label.clone()
+        let completed = detail.timeline[i].completed
+        let expected = detail.timeline[i].expected
+        let rate = detail.timeline[i].rate
+        v.col("trend-row-${i}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+            v.row("trend-head", ui.Box { w: .Fill, h: .Hug, align: .End, gap: 8.0 }, |mut v| {
+                v.text("label", label, v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                }))
+                v.space()
+                v.text("value", "${completed}/${expected} · ${format_rate(rate)}", v.style(ui.Style {
+                    font: ui.Font.sized(10.0, ui.FACE_MEDIUM), color: .Some(pal.muted)
+                }))
+            })
+            nanoprayer.app.widgets.progress_track(mut v, "trend-bar", rate / 100.0f32, pal.accent, pal, 7.0)
+        })
+    }
+}
+
+fn trend_panel(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    detail: nanoprayer.statistics.PeriodDetail,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        radius: 14.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.divider)
+        pad: ui.Insets.all(12.0)
+    })
+    let rows = detail.timeline.len()
+    let raw_h = if rows == 0u64 { 34.0 } else { rows.to_f32() * 35.0 + 6.0 }
+    let view_h = if raw_h > 216.0f32 { 216.0f32 } else { raw_h }
+    v.col("trend-panel", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: panel_st }, |mut v| {
+        v.text("title", "Trend", v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+        }))
+        v.scroll("trend-scroll", ui.Box { w: .Fill, h: .Fixed { pt: view_h }, gap: 7.0 }, |mut v| {
+            if detail.timeline.len() == 0u64 {
+                v.text("empty", "No data for this period yet.", v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(pal.muted)
+                }))
+            } else {
+                trend_rows(mut v, detail, pal)
+            }
+        })
+    })
+}
+
+fn per_prayer_panel(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    detail: nanoprayer.statistics.PeriodDetail,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(pal.raised)
+        radius: 14.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(pal.divider)
+        pad: ui.Insets.all(12.0)
+    })
+    v.col("per-prayer-panel", ui.Box { w: .Fill, h: .Hug, gap: 9.0, style: panel_st }, |mut v| {
+        v.text("title", "Per prayer", v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+        }))
+        for i in 0u64..6u64 {
+            let completed = detail.per_completed[i]
+            let expected = detail.per_expected[i]
+            let pct = nanoprayer.statistics.percentage(completed, expected)
+            let color = prayer_color(i)
+            let name = prayer_label(s.language, i)
+            v.col("pp-${i}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+                v.row("pp-head", ui.Box { w: .Fill, h: .Hug, align: .End, gap: 6.0 }, |mut v| {
+                    v.text("name", name, v.style(ui.Style {
+                        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+                    }))
+                    v.space()
+                    v.text("value", "${completed}/${expected} · ${format_rate(pct)}", v.style(ui.Style {
+                        font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD), color: .Some(color)
+                    }))
+                })
+                nanoprayer.app.widgets.progress_track(mut v, "pp-bar", pct / 100.0f32, color, pal, 8.0)
+            })
+        }
+    })
+}
+
+fn detail_card(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    view_label: str,
+    start: nanoprayer.calendar.Date,
+    end: nanoprayer.calendar.Date,
+    detail: nanoprayer.statistics.PeriodDetail,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let st = card_style(mut v, pal, 16.0)
+    let title = "${view_label} view"
+    let range = range_text(start, end)
+    let sub = "${range} · ${detail.completed} completed out of ${detail.expected} due prayers"
+    let rate_text = format_rate(detail.rate)
+    v.col("detail-card", ui.Box { w: .Fill, h: .Hug, gap: 11.0, style: st }, |mut v| {
+        v.row("detail-head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            v.col("detail-title", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                v.text("h", title, v.style(ui.Style {
+                    font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(pal.text)
+                }))
+                v.text("sub", sub, v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+                }))
+            })
+            let badge_st = v.style(ui.Style {
+                bg: .Some(pal.raised)
+                radius: 12.0
+                corners: .Squircle
+                border_w: 1.0
+                border: .Some(pal.divider)
+                pad: ui.Insets.xy(12.0, 7.0)
+            })
+            v.row("detail-badge", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, style: badge_st }, |mut v| {
+                v.text("cap", "Completion", v.style(ui.Style {
+                    font: ui.Font.sized(9.5, ui.FACE_SEMIBOLD), color: .Some(pal.muted)
+                }))
+                v.text("rate", rate_text, v.style(ui.Style {
+                    font: ui.Font.sized(17.0, ui.FACE_BOLD), color: .Some(pal.text)
+                }))
+            })
+        })
+        let cols: [ui.GridTrack; 2] = [.Fr { n: 1.15 }, .Fr { n: 0.85 }]
+        v.grid("detail-grid", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, cols, |mut v| {
+            trend_panel(mut v, detail, pal)
+            per_prayer_panel(mut v, s, detail, pal)
+        })
+    })
+}
+
+fn log_tile(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    index: u64,
+    s: nanoprayer.app.AppState,
+    zone: str,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let done = s.completed[index]
+    let name = prayer_label(s.language, index)
+    let time_str = if s.day is .Some(day) {
+        nanoprayer.model.format_clock_at(day.times[index], zone, s.clock)
+    } else {
+        "--".clone()
+    }
+    let st = v.style(ui.Style {
+        bg: if done { .Some(pal.accent_soft) } else { .Some(pal.raised) }
+        hover_bg: .Some(pal.accent_soft)
+        radius: 11.0
+        corners: .Squircle
+        border_w: 1.0
+        border: .Some(if done { pal.accent_border } else { pal.divider })
+        pad: ui.Insets.xy(8.0, 8.0)
+    })
+    v.row("log-tile-${index}", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center, style: st }, |mut v| {
+        v.on_click(nanoprayer.app.Msg.ToggleCompleted { index })
+        let dot_st = v.style(ui.Style {
+            bg: .Some(if done { pal.accent } else { pal.surface })
+            border_w: 1.5
+            border: .Some(if done { pal.accent } else { pal.border })
+            corners: .Circle
+        })
+        v.row("dot", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, style: dot_st }, |mut v| {
+            if done {
+                tick_mark(mut v, "tick", pal.on_accent)
+            }
+        })
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            v.text("n", name, v.style(ui.Style {
+                font: ui.Font.sized(11.5, if done { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+                color: .Some(pal.text)
+            }))
+            v.text("t", time_str, v.style(ui.Style {
+                font: ui.Font.sized(10.0, if done { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                color: .Some(if done { pal.accent } else { pal.muted })
+            }))
+        })
+    })
+}
+
+fn log_card(
+    mut v: ui.View<nanoprayer.app.Msg>,
+    s: nanoprayer.app.AppState,
+    cur: u64,
+    best: u64,
+    pal: nanoprayer.app.widgets.Palette,
+) {
+    let zone = nanoprayer.app.active_zone(s)
+    let st = card_style(mut v, pal, 14.0)
+    let cols: [ui.GridTrack; 6] = [
+        .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 },
+        .Fr { n: 1.0 }, .Fr { n: 1.0 }, .Fr { n: 1.0 },
+    ]
+    let insight = "Streak insight: ${day_label(cur)} current · best ${day_label(best)} · saved locally."
+    v.col("log-card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st }, |mut v| {
+        v.row("log-head", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+            v.text("t", "Today's prayer log", v.style(ui.Style {
+                font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(pal.text)
+            }))
+            v.space()
+            v.text("hint", "Tap a prayer to toggle", v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(pal.faint)
+            }))
+        })
+        v.grid("log-grid", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, cols, |mut v| {
+            for i in 0u64..6u64 {
+                log_tile(mut v, i, s, zone, pal)
+            }
+        })
+        v.row("log-foot", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, |mut v| {
+            v.text("note", "Today's prayers roll into history at midnight.", v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_REGULAR), color: .Some(pal.muted)
+            }))
+            v.space()
+            v.text("insight", insight, v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_MEDIUM), color: .Some(pal.muted)
+            }))
+        })
+    })
+}
+
+pub fn draw(mut v: ui.View<nanoprayer.app.Msg>, s: nanoprayer.app.AppState, pal: nanoprayer.app.widgets.Palette) {
+    let today = s.stats_date
+    let week_start = nanoprayer.calendar.add_days(today, -nanoprayer.calendar.weekday_mon0(today).to_i64())
+    let month_start = nanoprayer.calendar.Date { year: today.year, month: today.month, day: 1u8 }
+    let year_start = nanoprayer.calendar.Date { year: today.year, month: 1u8, day: 1u8 }
+    let all_start = nanoprayer.app.stats_all_time_start(s)
+    let d_today = nanoprayer.app.stats_detail(s, today, today)
+    let d_week = nanoprayer.app.stats_detail(s, week_start, today)
+    let d_month = nanoprayer.app.stats_detail(s, month_start, today)
+    let d_year = nanoprayer.app.stats_detail(s, year_start, today)
+    let d_all = nanoprayer.app.stats_detail(s, all_start, today)
+    let selected = s.stats_period % 5u64
+    let (cur, best) = nanoprayer.app.stats_streaks_ext(s)
+    let total_logged = nanoprayer.app.stats_total_logged(s)
+    v.col("stats-page", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }, |mut v| {
+        header(mut v, s, pal)
+        v.scroll("stats-scroll", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+            overview_row(
+                mut v, s.language, selected, today, week_start, month_start, year_start,
+                d_today, d_week, d_month, d_year, pal,
+            )
+            mini_stats_row(
+                mut v, cur, best, total_logged, d_all.completed, d_all.expected, d_all.rate, pal,
+            )
+            if selected == 0u64 {
+                detail_card(mut v, s, tx(s.language, "today", "Today"), today, today, d_today, pal)
+            } else if selected == 1u64 {
+                detail_card(mut v, s, tx(s.language, "cal_weekly", "Weekly"), week_start, today, d_week, pal)
+            } else if selected == 2u64 {
+                detail_card(mut v, s, "Monthly", month_start, today, d_month, pal)
+            } else if selected == 3u64 {
+                detail_card(mut v, s, tx(s.language, "cal_yearly", "Yearly"), year_start, today, d_year, pal)
+            } else {
+                detail_card(mut v, s, "All Time", all_start, today, d_all, pal)
+            }
+            log_card(mut v, s, cur, best, pal)
+        })
+    })
+}

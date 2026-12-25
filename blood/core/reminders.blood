@@ -1,0 +1,221 @@
+/// Prayer reminder configuration and due-time evaluation.
+namespace nanoprayer.reminders
+
+@derive(Eq, Copy, Show)
+pub enum Phase { Before, OnTime, After }
+
+@derive(Copy, Show)
+pub struct ReminderConfig {
+    pub enabled: bool = true
+    pub before_enabled: bool = true
+    pub minutes_before: i64 = 15i64
+    pub play_sound_before: bool = false
+    pub play_adhan: bool = true
+    pub after_enabled: bool = false
+    pub minutes_after: i64 = 5i64
+    pub play_sound_after: bool = false
+    pub volume: f32 = 0.7
+    pub show_notification: bool = true
+}
+
+/// One entry per prayer plus Qiyam (slot 6).
+pub fn defaults() -> [ReminderConfig; 7] {
+    let out: [ReminderConfig; 7] = [ReminderConfig {}, ReminderConfig {}, ReminderConfig {},
+        ReminderConfig {}, ReminderConfig {}, ReminderConfig {}, ReminderConfig {}]
+    out[6] = qiyam_default()
+    out
+}
+
+pub fn qiyam_default() -> ReminderConfig {
+    ReminderConfig {
+        enabled: false
+        before_enabled: false
+        minutes_before: 0i64
+        play_sound_before: false
+        play_adhan: false
+        after_enabled: false
+        minutes_after: 0i64
+        play_sound_after: false
+        volume: 0.7
+        show_notification: false
+    }
+}
+
+pub fn slot_name(slot: u8) -> str {
+    match slot {
+        0u8 => "Fajr", 1u8 => "Sunrise", 2u8 => "Dhuhr", 3u8 => "Asr",
+        4u8 => "Maghrib", 5u8 => "Isha", _ => "Qiyam",
+    }
+}
+
+pub fn slot_prayer(slot: u8) -> nanoprayer.prayer.Prayer {
+    match slot {
+        0u8 => .Fajr, 1u8 => .Sunrise, 2u8 => .Dhuhr, 3u8 => .Asr, 4u8 => .Maghrib, _ => .Isha,
+    }
+}
+
+@derive(Copy, Show)
+pub struct Due {
+    pub slot: u8
+    pub phase: Phase
+    pub deadline: i64
+    pub occurrence_time: i64
+}
+
+/// A phase is due when its deadline was crossed within the last 90 seconds.
+/// Before reminders never fire at or after the prayer time itself.
+pub fn phase_due(
+    cfg: ReminderConfig,
+    phase: Phase,
+    occurrence_time: i64,
+    now: i64,
+) -> bool {
+    if !cfg.enabled {
+        return false
+    }
+    let (enabled, offset, sound) = match phase {
+        .Before => (cfg.before_enabled && cfg.minutes_before > 0i64, -cfg.minutes_before * 60i64, cfg.play_sound_before),
+        .OnTime => (true, 0i64, cfg.play_adhan),
+        .After => (cfg.after_enabled && cfg.minutes_after > 0i64, cfg.minutes_after * 60i64, cfg.play_sound_after),
+    }
+    if !enabled || (!sound && !cfg.show_notification) {
+        return false
+    }
+    let deadline = occurrence_time + offset
+    now >= deadline && now - deadline < 90i64
+        && !(phase == .Before && now >= occurrence_time)
+}
+
+pub fn due_for(
+    day: nanoprayer.today.DayTimes,
+    qiyam: Option<nanoprayer.today.QiyamWindow>,
+    configs: [ReminderConfig; 7],
+    now: i64,
+) -> Vec<Due> {
+    let out: Vec<Due> = []
+    for slot in 0u64..6u64 {
+        let cfg = configs[slot]
+        let t = day.times[slot]
+        for phase in [nanoprayer.reminders.Phase.Before, nanoprayer.reminders.Phase.OnTime, nanoprayer.reminders.Phase.After] {
+            if phase_due(cfg, phase, t, now) {
+                let offset = match phase {
+                    .Before => -cfg.minutes_before * 60i64,
+                    .OnTime => 0i64,
+                    .After => cfg.minutes_after * 60i64,
+                }
+                out.push(Due { slot: slot.to_u8(), phase, deadline: t + offset, occurrence_time: t })
+            }
+        }
+    }
+    if qiyam is .Some(q) {
+        let cfg = configs[6]
+        for phase in [nanoprayer.reminders.Phase.Before, nanoprayer.reminders.Phase.OnTime, nanoprayer.reminders.Phase.After] {
+            if phase_due(cfg, phase, q.start_utc, now) {
+                let offset = match phase {
+                    .Before => -cfg.minutes_before * 60i64,
+                    .OnTime => 0i64,
+                    .After => cfg.minutes_after * 60i64,
+                }
+                out.push(Due { slot: 6u8, phase, deadline: q.start_utc + offset, occurrence_time: q.start_utc })
+            }
+        }
+    }
+    out
+}
+
+/// True when `hour` falls in [start, end), supporting ranges across midnight.
+/// Equal start and end disables quiet hours.
+pub fn is_quiet_hour(hour: u8, start: u8, end: u8) -> bool {
+    let h = if hour > 23u8 { 23u8 } else { hour }
+    let s = if start > 23u8 { 23u8 } else { start }
+    let e = if end > 23u8 { 23u8 } else { end }
+    if s == e {
+        return false
+    }
+    if s < e {
+        h >= s && h < e
+    } else {
+        h >= s || h < e
+    }
+}
+
+/// Local wall-clock hour in a zone for an instant.
+pub fn local_hour(zone: str, unix_secs: i64) -> u8 {
+    nanoprayer.zone.local_date_time(zone, unix_secs).time.hour
+}
+
+pub fn clamp_minutes(v: i64) -> i64 {
+    if v < 1i64 { 1i64 } else if v > 60i64 { 60i64 } else { v }
+}
+
+pub fn toggle_before(cfg: ReminderConfig) -> ReminderConfig {
+    let next_on = !cfg.before_enabled
+    let mins = if next_on && cfg.minutes_before <= 0i64 { 15i64 } else { cfg.minutes_before }
+    ReminderConfig {
+        enabled: cfg.enabled
+        before_enabled: next_on
+        minutes_before: mins
+        play_sound_before: cfg.play_sound_before
+        play_adhan: cfg.play_adhan
+        after_enabled: cfg.after_enabled
+        minutes_after: cfg.minutes_after
+        play_sound_after: cfg.play_sound_after
+        volume: cfg.volume
+        show_notification: cfg.show_notification
+    }
+}
+
+pub fn toggle_after(cfg: ReminderConfig) -> ReminderConfig {
+    let next_on = !cfg.after_enabled
+    let mins = if next_on && cfg.minutes_after <= 0i64 { 5i64 } else { cfg.minutes_after }
+    ReminderConfig {
+        enabled: cfg.enabled
+        before_enabled: cfg.before_enabled
+        minutes_before: cfg.minutes_before
+        play_sound_before: cfg.play_sound_before
+        play_adhan: cfg.play_adhan
+        after_enabled: next_on
+        minutes_after: mins
+        play_sound_after: cfg.play_sound_after
+        volume: cfg.volume
+        show_notification: cfg.show_notification
+    }
+}
+
+pub fn adjust_minutes_before(cfg: ReminderConfig, delta: i64) -> ReminderConfig {
+    let base = if cfg.minutes_before <= 0i64 { 15i64 } else { cfg.minutes_before }
+    ReminderConfig {
+        enabled: cfg.enabled
+        before_enabled: cfg.before_enabled
+        minutes_before: clamp_minutes(base + delta)
+        play_sound_before: cfg.play_sound_before
+        play_adhan: cfg.play_adhan
+        after_enabled: cfg.after_enabled
+        minutes_after: cfg.minutes_after
+        play_sound_after: cfg.play_sound_after
+        volume: cfg.volume
+        show_notification: cfg.show_notification
+    }
+}
+
+pub fn adjust_minutes_after(cfg: ReminderConfig, delta: i64) -> ReminderConfig {
+    let base = if cfg.minutes_after <= 0i64 { 5i64 } else { cfg.minutes_after }
+    ReminderConfig {
+        enabled: cfg.enabled
+        before_enabled: cfg.before_enabled
+        minutes_before: cfg.minutes_before
+        play_sound_before: cfg.play_sound_before
+        play_adhan: cfg.play_adhan
+        after_enabled: cfg.after_enabled
+        minutes_after: clamp_minutes(base + delta)
+        play_sound_after: cfg.play_sound_after
+        volume: cfg.volume
+        show_notification: cfg.show_notification
+    }
+}
+
+pub fn volume(global_volume: f32, reminder_volume: f32) -> f32 {
+    let g = if global_volume < 0.0 { 0.0 } else if global_volume > 1.0 { 1.0 } else { global_volume }
+    let r = if reminder_volume < 0.0 { 0.0 } else if reminder_volume > 1.0 { 1.0 } else { reminder_volume }
+    g * r
+}

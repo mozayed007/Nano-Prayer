@@ -1,5 +1,5 @@
 use crate::{
-    audio::AudioState,
+    audio::{AudioState, PlaybackEnd, PlaybackStatus},
     commands::{self, AppState},
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -41,6 +41,8 @@ pub(crate) struct ActiveAlert {
     pub date: NaiveDate,
     #[serde(skip)]
     pub display_until: DateTime<Utc>,
+    #[serde(skip)]
+    playback: Option<PlaybackStatus>,
 }
 
 impl ActiveAlert {
@@ -48,6 +50,17 @@ impl ActiveAlert {
         Occurrence {
             date: self.date,
             prayer: self.prayer,
+        }
+    }
+
+    pub(crate) fn display_pending(&self, now: DateTime<Utc>) -> bool {
+        match &self.playback {
+            Some(status) => match status.get() {
+                None => true,
+                Some(PlaybackEnd::Finished) => false,
+                Some(PlaybackEnd::Failed) => now < self.display_until,
+            },
+            None => now < self.display_until,
         }
     }
 
@@ -81,6 +94,7 @@ impl AlertState {
         title: String,
         body: String,
         now: DateTime<Utc>,
+        playback: Option<PlaybackStatus>,
     ) -> Arc<ActiveAlert> {
         self.next_id += 1;
         let count = self
@@ -99,6 +113,7 @@ impl AlertState {
                 && count < MAX_REPEATS,
             expires_at: (kind != AlertKind::OnTime).then_some(display_until),
             display_until,
+            playback,
         });
         self.active = Some(Arc::clone(&alert));
         alert
@@ -166,7 +181,7 @@ impl AlertState {
         if self
             .active
             .as_ref()
-            .is_some_and(|alert| now < alert.display_until)
+            .is_some_and(|alert| alert.display_pending(now))
         {
             return None;
         }
@@ -279,7 +294,40 @@ mod tests {
         kind: AlertKind,
         now: DateTime<Utc>,
     ) -> Arc<ActiveAlert> {
-        state.open(occurrence, kind, String::new(), String::new(), now)
+        state.open(occurrence, kind, String::new(), String::new(), now, None)
+    }
+
+    #[test]
+    fn standalone_card_follows_short_and_long_adhan_and_falls_back_on_failure() {
+        let (occurrence, now) = test_time();
+        for seconds in [5, 185, 222] {
+            let status = PlaybackStatus::default();
+            let alert = AlertState::default().open(
+                occurrence,
+                AlertKind::OnTime,
+                String::new(),
+                String::new(),
+                now,
+                Some(status.clone()),
+            );
+            let end = now + Duration::seconds(seconds);
+            assert!(alert.display_pending(end));
+            status.set(PlaybackEnd::Finished).unwrap();
+            assert!(!alert.display_pending(end));
+            assert!(alert.is_active_at(end));
+        }
+        let failed = PlaybackStatus::default();
+        failed.set(PlaybackEnd::Failed).unwrap();
+        let alert = AlertState::default().open(
+            occurrence,
+            AlertKind::OnTime,
+            String::new(),
+            String::new(),
+            now,
+            Some(failed),
+        );
+        assert!(alert.display_pending(now));
+        assert!(!alert.display_pending(alert.display_until));
     }
 
     fn unused_log(_: &ActiveAlert) -> Result<(), String> {

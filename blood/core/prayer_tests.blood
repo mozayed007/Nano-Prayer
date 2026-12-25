@@ -1,0 +1,40 @@
+namespace nanoprayer.prayer
+
+priv fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> i64 {
+    nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year, month, day },
+        hour, minute, 0u8, 0i64,
+    ) ?? 0i64
+}
+
+test "moonsighting committee schedule matches reference" {
+    let date = nanoprayer.calendar.Date { year: 2016, month: 1, day: 31 }
+    let geo = nanoprayer.astro.Geo { lat: 35.7750, lng: -78.6336 }
+    let opts = Options { method: .MoonsightingCommittee, madhab: .Shafi }
+    let s = raw_schedule(date, geo, opts) ?? { assert false; return }
+    assert s.fajr == utc(2016, 1, 31, 10u8, 48u8)
+    assert s.sunrise == utc(2016, 1, 31, 12u8, 16u8)
+    assert s.dhuhr == utc(2016, 1, 31, 17u8, 33u8)
+    assert s.asr == utc(2016, 1, 31, 20u8, 20u8)
+    assert s.maghrib == utc(2016, 1, 31, 22u8, 43u8)
+    assert s.isha == utc(2016, 2, 1, 0u8, 5u8)
+}
+
+test "moonsighting committee high latitude matches reference" {
+    let date = nanoprayer.calendar.Date { year: 2016, month: 1, day: 1 }
+    let geo = nanoprayer.astro.Geo { lat: 59.9094, lng: 10.7349 }
+    let opts = Options { method: .MoonsightingCommittee, madhab: .Hanafi }
+    let s = raw_schedule(date, geo, opts) ?? { assert false; return }
+    assert s.fajr == utc(2016, 1, 1, 6u8, 34u8)
+    assert s.sunrise == utc(2016, 1, 1, 8u8, 19u8)
+    assert s.dhuhr == utc(2016, 1, 1, 11u8, 25u8)
+    assert s.asr == utc(2016, 1, 1, 12u8, 36u8)
+    assert s.maghrib == utc(2016, 1, 1, 14u8, 25u8)
+    assert s.isha == utc(2016, 1, 1, 16u8, 2u8)
+}
+
+test "polar day returns no schedule instead of trapping" {
+    let date = nanoprayer.calendar.Date { year: 2026, month: 6, day: 21 }
+    let geo = nanoprayer.astro.Geo { lat: 69.6492, lng: 18.9553 }
+    assert raw_schedule(date, geo, Options {}).is_none()
+}

@@ -8,6 +8,7 @@ NanoPrayer exposes an agent-facing layer for tools, MCP hosts, local automations
 - `nano-pray`: JSON CLI for shell tools and simple local agents.
 - `nano-pray-mcp`: MCP server exposing tools, resources, and prompts.
 - The Tauri frontend uses private commands for Today, Calendar, Agenda, location, and reminders. Use the CLI or MCP interface for standalone automation. The desktop compass was removed in v0.1.7. Existing CLI and MCP Qibla contracts remain available.
+- **Configuration scope:** `nano-pray-cli` and `nano-pray-mcp` operate on the Rust/Tauri configuration (`%APPDATA%\nano-pray-reminder\config\config.toml`), which is independent from the Native Blood Edition configuration (`%APPDATA%\NanoPrayer\settings.conf`).
 
 ## CLI
 

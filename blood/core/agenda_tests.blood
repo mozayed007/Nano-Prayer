@@ -1,0 +1,58 @@
+namespace nanoprayer.agenda
+
+priv fn d(y: i32, m: u8, day: u8) -> nanoprayer.calendar.Date {
+    nanoprayer.calendar.Date { year: y, month: m, day: day }
+}
+
+test "date and time parsing" {
+    assert parse_date("2026-12-23") == .Some(d(2026, 12, 23))
+    assert parse_date("2026-02-29") == .None
+    assert parse_date("2024-02-29") == .Some(d(2024, 2, 29))
+    assert parse_time("07:05") == .Some(425i64)
+    assert parse_time("24:00") == .None
+    assert format_iso(d(2026, 1, 5)) == "2026-01-05"
+    assert format_time(425i64) == "07:05"
+}
+
+test "recurrence rules" {
+    let base = Item { title: "Daily", year: 2026, month: 12, day: 23, recurrence: .Daily }
+    assert occurs_on(base, d(2026, 12, 22), 0i64) == false
+    assert occurs_on(base, d(2026, 12, 23), 0i64)
+    assert occurs_on(base, d(2027, 1, 10), 0i64)
+    let weekly = Item { title: "Weekly", year: 2026, month: 12, day: 23, recurrence: .Weekly }
+    assert occurs_on(weekly, d(2026, 12, 30), 0i64)
+    assert !occurs_on(weekly, d(2026, 12, 31), 0i64)
+    let yearly = Item { title: "Yearly", year: 2026, month: 12, day: 23, recurrence: .Yearly }
+    assert occurs_on(yearly, d(2027, 12, 23), 0i64)
+    assert !occurs_on(yearly, d(2027, 12, 24), 0i64)
+    let once = Item { title: "Once", year: 2026, month: 12, day: 23, recurrence: .Once }
+    assert occurs_on(once, d(2026, 12, 23), 0i64)
+    assert !occurs_on(once, d(2026, 12, 24), 0i64)
+}
+
+test "hijri recurring date resolves with offset" {
+    let item = Item { title: "Hijri", calendar: .Hijri, year: 1448i32, month: 7u8, day: 10u8, recurrence: .Yearly }
+    assert occurs_on(item, d(2026, 12, 20), 0i64)
+    assert occurs_on(item, d(2026, 12, 18), 2i64)
+    assert !occurs_on(item, d(2026, 12, 19), 2i64)
+    assert occurs_on(item, d(2027, 12, 9), 0i64)
+}
+
+test "alarm times resolve with zone and Fajr anchor" {
+    let item = Item { title: "Alarm", kind: .Alarm, year: 2026, month: 12, day: 23, time_minute: 7i64 * 60i64 }
+    let geo = nanoprayer.astro.Geo { lat: 30.0444, lng: 31.2357 }
+    let t = alarm_due_utc(item, d(2026, 12, 23), "Africa/Cairo", geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, 0i64) ?? 0i64
+    assert nanoprayer.zone.format_hm("Africa/Cairo", t) == "07:00"
+    let suhoor = Item { title: "Suhoor", kind: .Alarm, year: 2026, month: 12, day: 23, timing: .BeforeFajr, fajr_offset: -30i64 }
+    let s = alarm_due_utc(suhoor, d(2026, 12, 23), "Africa/Cairo", geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, 0i64) ?? 0i64
+    let day = nanoprayer.today.calculate_at("Africa/Cairo", d(2026, 12, 23), geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, 0i64) ?? { assert false; return }
+    assert s == day.times[0] - 30i64 * 60i64
+    let ev = Item { title: "Event", kind: .Event, year: 2026, month: 12, day: 23 }
+    assert alarm_due_utc(ev, d(2026, 12, 23), "Africa/Cairo", geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, 0i64).is_none()
+}
+
+test "next occurrence" {
+    let item = Item { title: "Weekly", enabled: true, year: 2026, month: 12, day: 23, recurrence: .Weekly }
+    assert next_occurrence_date(item, d(2026, 12, 24), 0i64, 14i64) == .Some(d(2026, 12, 30))
+    assert next_occurrence_date(item, d(2027, 1, 10), 0i64, 14i64) == .Some(d(2027, 1, 13))
+}

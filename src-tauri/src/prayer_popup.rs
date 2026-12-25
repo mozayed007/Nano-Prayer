@@ -1,7 +1,7 @@
 //! Native Windows prayer card. Displaying it does not start or wake a WebView.
 
 use crate::commands::{self, AppState};
-use crate::prayer_alert::{self, ActiveAlert, AlertAction, AlertKind, DISPLAY_SECONDS};
+use crate::prayer_alert::{self, ActiveAlert, AlertAction, AlertKind};
 use chrono::Utc;
 use nano_pray_core::config::Theme;
 use std::ffi::c_void;
@@ -9,18 +9,12 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Manager};
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{
-    BOOL, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
-    QUNS_RUNNING_D3D_FULL_SCREEN,
-};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("NanoPrayer.NativePrayerAlert");
@@ -192,57 +186,9 @@ pub fn close(app: &AppHandle, id: u64) {
     }
 }
 
-pub fn hide_for_main(app: &AppHandle) {
-    // Called by Tauri's main-window focus handler on the UI thread.
-    let hwnd = app.state::<PopupState>().window();
-    if !hwnd.0.is_null() {
-        let _ = unsafe { DestroyWindow(hwnd) };
-    }
-}
-
-struct SecondaryMonitor {
-    foreground: HMONITOR,
-    available: HMONITOR,
-}
-
-unsafe extern "system" fn select_secondary(
-    monitor: HMONITOR,
-    _: HDC,
-    _: *mut RECT,
-    data: LPARAM,
-) -> BOOL {
-    let selection = &mut *(data.0 as *mut SecondaryMonitor);
-    if monitor != selection.foreground {
-        selection.available = monitor;
-        return false.into();
-    }
-    true.into()
-}
-
 unsafe fn popup_work_area() -> Option<RECT> {
-    let state = SHQueryUserNotificationState().ok();
-    if matches!(state, Some(QUNS_NOT_PRESENT | QUNS_PRESENTATION_MODE)) {
-        return None;
-    }
-    let foreground = GetForegroundWindow();
-    let mut monitor = if foreground.0.is_null() {
-        MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)
-    } else {
-        MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST)
-    };
-    if state == Some(QUNS_RUNNING_D3D_FULL_SCREEN) {
-        let mut selection = SecondaryMonitor {
-            foreground: monitor,
-            available: HMONITOR::default(),
-        };
-        let _ = EnumDisplayMonitors(
-            HDC::default(),
-            None,
-            Some(select_secondary),
-            LPARAM((&mut selection as *mut SecondaryMonitor) as isize),
-        );
-        monitor = selection.available;
-    }
+    // The primary display contains the desktop origin, even during fullscreen play.
+    let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -271,18 +217,10 @@ fn appearance(app: &AppHandle, main: Option<&tauri::WebviewWindow>) -> (Palette,
 fn open(app: &AppHandle, alert: Arc<ActiveAlert>) -> Result<bool, String> {
     let state = app.state::<PopupState>();
     let main = app.get_webview_window("main");
-    let main_foreground = || {
-        main.as_ref()
-            .and_then(|window| window.hwnd().ok())
-            .is_some_and(|hwnd| hwnd.0 == unsafe { GetForegroundWindow() }.0)
-    };
     unsafe {
         let previous = state.window();
         if !previous.0.is_null() {
             DestroyWindow(previous).map_err(|error| error.to_string())?;
-        }
-        if main_foreground() {
-            return Ok(true);
         }
         let Some(work) = popup_work_area() else {
             return Ok(false);
@@ -347,16 +285,10 @@ fn open(app: &AppHandle, alert: Arc<ActiveAlert>) -> Result<bool, String> {
                 let _ = DeleteObject(HGDIOBJ(rounded.0));
             }
 
-            if main_foreground() {
+            if !data.alert.display_pending(Utc::now()) {
                 return Ok(false);
             }
-            let remaining = (data.alert.display_until - Utc::now())
-                .num_milliseconds()
-                .min(DISPLAY_SECONDS * 1_000);
-            if remaining <= 0 {
-                return Ok(false);
-            }
-            if SetTimer(hwnd, EXPIRY_TIMER, remaining as u32, None) == 0 {
+            if SetTimer(hwnd, EXPIRY_TIMER, 500, None) == 0 {
                 return Err(windows::core::Error::from_win32());
             }
             SetWindowPos(
@@ -372,7 +304,7 @@ fn open(app: &AppHandle, alert: Arc<ActiveAlert>) -> Result<bool, String> {
         })();
         if matches!(result, Ok(false)) {
             let _ = DestroyWindow(hwnd);
-            // The in-app card handles a focus change while the native one was being prepared.
+            // Playback ended during window creation. Do not send a stale fallback.
             return Ok(true);
         }
         if result.is_err() {
@@ -795,7 +727,22 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == EXPIRY_TIMER => {
-            let _ = DestroyWindow(hwnd);
+            if let Some(data) = popup_data(hwnd).as_ref() {
+                if !data.alert.display_pending(Utc::now()) {
+                    let _ = DestroyWindow(hwnd);
+                } else if GetForegroundWindow() != hwnd && GetWindow(hwnd, GW_HWNDPREV).is_ok() {
+                    // A fullscreen window can move ahead of the card after it opens.
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+            }
             LRESULT(0)
         }
         WM_NCDESTROY => {

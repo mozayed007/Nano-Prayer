@@ -187,11 +187,6 @@ pub fn run() {
                 return;
             }
 
-            #[cfg(windows)]
-            if matches!(event, tauri::WindowEvent::Focused(true)) {
-                prayer_popup::hide_for_main(window.app_handle());
-            }
-
             let empty_size = match event {
                 tauri::WindowEvent::Resized(size) => Some(size.width == 0 || size.height == 0),
                 tauri::WindowEvent::Focused(_) => Some(false),

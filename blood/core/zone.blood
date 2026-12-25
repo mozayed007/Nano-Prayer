@@ -1,0 +1,201 @@
+/// Self-contained civil time-zone rules for the locations NanoPrayer ships.
+///
+/// No tzdata files or external libraries are needed at runtime. Each zone is
+/// defined by its standard offset and current daylight-saving rule. All query
+/// instants and offsets are Unix seconds / seconds east of UTC.
+namespace nanoprayer.zone
+
+pub const HOUR: i64 = 3600i64
+
+fn nth_weekday_sun0(year: i32, month: u8, weekday: u8, n: i64) -> u8 {
+    let first = nanoprayer.calendar.Date { year, month, day: 1u8 }
+    let first_wd = nanoprayer.calendar.weekday_sun0(first).to_i64()
+    let delta = (weekday.to_i64() - first_wd + 7i64) % 7i64
+    let day = 1i64 + delta + (n - 1i64) * 7i64
+    day.to_u8()
+}
+
+fn last_weekday_sun0(year: i32, month: u8, weekday: u8) -> u8 {
+    let dim = nanoprayer.calendar.days_in_month(year, month).to_i64()
+    let last = nanoprayer.calendar.Date { year, month, day: dim.to_u8() }
+    let last_wd = nanoprayer.calendar.weekday_sun0(last).to_i64()
+    let delta = (last_wd - weekday.to_i64() + 7i64) % 7i64
+    (dim - delta).to_u8()
+}
+
+fn local_secs(year: i32, month: u8, day: u8, hour: i64) -> i64 {
+    nanoprayer.calendar.day_number(nanoprayer.calendar.Date { year, month, day }) * 86400i64
+        + hour * 3600i64
+}
+
+fn in_season(ts: i64, start: i64, end: i64) -> bool {
+    if start <= end {
+        ts >= start && ts < end
+    } else {
+        ts >= start || ts < end
+    }
+}
+
+/// US rules since 2007: second Sunday in March 02:00 local to first Sunday in
+/// November 02:00 local.
+fn us_offset(ts: i64, std_offset: i64) -> i64 {
+    let year = nanoprayer.calendar.civil_date_at(ts, std_offset).year
+    let start_day = nth_weekday_sun0(year, 3u8, 0u8, 2i64)
+    let end_day = nth_weekday_sun0(year, 11u8, 0u8, 1i64)
+    let start = local_secs(year, 3u8, start_day, 2i64) - std_offset
+    let end = local_secs(year, 11u8, end_day, 2i64) - (std_offset + HOUR)
+    if in_season(ts, start, end) { std_offset + HOUR } else { std_offset }
+}
+
+/// EU rules: last Sunday in March 01:00 UTC to last Sunday in October 01:00 UTC.
+fn eu_offset(ts: i64, std_offset: i64) -> i64 {
+    let year = nanoprayer.calendar.civil_date_at(ts, std_offset).year
+    let start_day = last_weekday_sun0(year, 3u8, 0u8)
+    let end_day = last_weekday_sun0(year, 10u8, 0u8)
+    let start = local_secs(year, 3u8, start_day, 1i64)
+    let end = local_secs(year, 10u8, end_day, 1i64)
+    if in_season(ts, start, end) { std_offset + HOUR } else { std_offset }
+}
+
+/// Australia eastern states: first Sunday October 02:00 standard to first
+/// Sunday April 03:00 daylight.
+fn australia_east_offset(ts: i64, std_offset: i64) -> i64 {
+    let year = nanoprayer.calendar.civil_date_at(ts, std_offset).year
+    let start_day = nth_weekday_sun0(year, 10u8, 0u8, 1i64)
+    let end_day = nth_weekday_sun0(year, 4u8, 0u8, 1i64)
+    let start = local_secs(year, 10u8, start_day, 2i64) - std_offset
+    let end = local_secs(year, 4u8, end_day, 3i64) - (std_offset + HOUR)
+    if in_season(ts, start, end) { std_offset + HOUR } else { std_offset }
+}
+
+/// Egypt (since 2023): last Friday in April 00:00 standard to the end of the
+/// last Thursday in October (Friday 00:00 daylight).
+fn egypt_offset(ts: i64, std_offset: i64) -> i64 {
+    let year = nanoprayer.calendar.civil_date_at(ts, std_offset).year
+    let start_day = last_weekday_sun0(year, 4u8, 5u8)
+    let end_thu = last_weekday_sun0(year, 10u8, 4u8)
+    let end_day = nanoprayer.calendar.add_days(
+        nanoprayer.calendar.Date { year, month: 10u8, day: end_thu }, 1i64,
+    ).day
+    let end_year = if end_thu == 31u8 { year + 1i32 } else { year }
+    let end_month = if end_thu == 31u8 { 11u8 } else { 10u8 }
+    let start = local_secs(year, 4u8, start_day, 0i64) - std_offset
+    let end = local_secs(end_year, end_month, end_day, 0i64) - (std_offset + HOUR)
+    if in_season(ts, start, end) { std_offset + HOUR } else { std_offset }
+}
+
+/// Lebanon: last Sunday March 00:00 standard to last Sunday October 00:00 daylight.
+fn lebanon_offset(ts: i64, std_offset: i64) -> i64 {
+    let year = nanoprayer.calendar.civil_date_at(ts, std_offset).year
+    let start_day = last_weekday_sun0(year, 3u8, 0u8)
+    let end_day = last_weekday_sun0(year, 10u8, 0u8)
+    let start = local_secs(year, 3u8, start_day, 0i64) - std_offset
+    let end = local_secs(year, 10u8, end_day, 0i64) - (std_offset + HOUR)
+    if in_season(ts, start, end) { std_offset + HOUR } else { std_offset }
+}
+
+pub fn is_known_zone(name: str) -> bool {
+    let z = name.trim()
+    zone_kind(z) != 0u8
+}
+
+/// 0 = unknown, 1 = fixed (+2 fields from separate lookup), 2 = US, 3 = EU,
+/// 4 = Australia east, 5 = Egypt, 6 = Lebanon.
+fn zone_kind(name: str) -> u8 {
+    if name == "Africa/Cairo" { 5u8 }
+    else if name == "Africa/Casablanca" { 1u8 }
+    else if name == "Africa/Tunis" { 1u8 }
+    else if name == "America/Chicago" { 2u8 }
+    else if name == "America/Los_Angeles" { 2u8 }
+    else if name == "America/New_York" { 2u8 }
+    else if name == "America/Toronto" { 2u8 }
+    else if name == "America/Vancouver" { 2u8 }
+    else if name == "Asia/Amman" { 1u8 }
+    else if name == "Asia/Beirut" { 6u8 }
+    else if name == "Asia/Dhaka" { 1u8 }
+    else if name == "Asia/Dubai" { 1u8 }
+    else if name == "Asia/Jakarta" { 1u8 }
+    else if name == "Asia/Karachi" { 1u8 }
+    else if name == "Asia/Kolkata" || name == "Asia/Calcutta" { 1u8 }
+    else if name == "Asia/Kuala_Lumpur" { 1u8 }
+    else if name == "Asia/Kuwait" { 1u8 }
+    else if name == "Asia/Muscat" { 1u8 }
+    else if name == "Asia/Qatar" { 1u8 }
+    else if name == "Asia/Riyadh" { 1u8 }
+    else if name == "Asia/Singapore" { 1u8 }
+    else if name == "Asia/Tokyo" { 1u8 }
+    else if name == "Australia/Melbourne" { 4u8 }
+    else if name == "Australia/Sydney" { 4u8 }
+    else if name == "Europe/Berlin" { 3u8 }
+    else if name == "Europe/Istanbul" { 1u8 }
+    else if name == "Europe/London" { 3u8 }
+    else if name == "Europe/Paris" { 3u8 }
+    else if name == "UTC" || name == "Etc/UTC" || name == "GMT" { 1u8 }
+    else { 0u8 }
+}
+
+fn fixed_offset(name: str) -> i64 {
+    match name {
+        "Africa/Casablanca" => 1i64 * HOUR,
+        "Africa/Tunis" => 1i64 * HOUR,
+        "Asia/Amman" => 3i64 * HOUR,
+        "Asia/Dhaka" => 6i64 * HOUR,
+        "Asia/Dubai" => 4i64 * HOUR,
+        "Asia/Jakarta" => 7i64 * HOUR,
+        "Asia/Karachi" => 5i64 * HOUR,
+        "Asia/Kolkata" | "Asia/Calcutta" => 5i64 * HOUR + 1800i64,
+        "Asia/Kuala_Lumpur" => 8i64 * HOUR,
+        "Asia/Kuwait" => 3i64 * HOUR,
+        "Asia/Muscat" => 4i64 * HOUR,
+        "Asia/Qatar" => 3i64 * HOUR,
+        "Asia/Riyadh" => 3i64 * HOUR,
+        "Asia/Singapore" => 8i64 * HOUR,
+        "Asia/Tokyo" => 9i64 * HOUR,
+        "Europe/Istanbul" => 3i64 * HOUR,
+        _ => 0i64,
+    }
+}
+
+/// UTC offset in seconds east of UTC for a zone at a Unix instant.
+/// Unknown zones return 0 (UTC); `is_known_zone` tests membership first.
+pub fn offset_at(name: str, unix_secs: i64) -> i64 {
+    let z = name.trim()
+    let kind = zone_kind(z)
+    if kind == 2u8 {
+        if z == "America/New_York" || z == "America/Toronto" { us_offset(unix_secs, -5i64 * HOUR) }
+        else if z == "America/Chicago" { us_offset(unix_secs, -6i64 * HOUR) }
+        else { us_offset(unix_secs, -8i64 * HOUR) }
+    } else if kind == 3u8 {
+        if z == "Europe/London" { eu_offset(unix_secs, 0i64) }
+        else { eu_offset(unix_secs, 1i64 * HOUR) }
+    } else if kind == 4u8 {
+        australia_east_offset(unix_secs, 10i64 * HOUR)
+    } else if kind == 5u8 {
+        egypt_offset(unix_secs, 2i64 * HOUR)
+    } else if kind == 6u8 {
+        lebanon_offset(unix_secs, 2i64 * HOUR)
+    } else {
+        fixed_offset(z)
+    }
+}
+
+pub fn local_date(name: str, unix_secs: i64) -> nanoprayer.calendar.Date {
+    nanoprayer.calendar.civil_date_at(unix_secs, offset_at(name, unix_secs))
+}
+
+pub fn local_date_time(name: str, unix_secs: i64) -> nanoprayer.calendar.DateTimeParts {
+    nanoprayer.calendar.date_time_at(unix_secs, offset_at(name, unix_secs))
+}
+
+pub fn format_hm(name: str, unix_secs: i64) -> str {
+    nanoprayer.calendar.format_hm(unix_secs, offset_at(name, unix_secs))
+}
+
+/// Resolve a local civil minute-of-day on `date` to a UTC instant in the zone,
+/// accounting for DST offsets. Ambiguous fall-back times resolve to the first
+/// occurrence; skipped spring-forward times use the shifted offset.
+pub fn utc_for_local(name: str, date: nanoprayer.calendar.Date, minute_of_day: i64) -> i64 {
+    let local = nanoprayer.calendar.day_number(date) * 86400i64 + minute_of_day * 60i64
+    let guess = local - offset_at(name, local)
+    local - offset_at(name, guess)
+}

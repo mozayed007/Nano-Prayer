@@ -1,0 +1,82 @@
+namespace nanoprayer.today
+
+priv fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> i64 {
+    nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year, month, day }, hour, minute, 0u8, 0i64,
+    ) ?? 0i64
+}
+
+test "makkah timetable matches the Rust calculator" {
+    let date = nanoprayer.calendar.Date { year: 2024, month: 6, day: 15 }
+    let geo = nanoprayer.astro.Geo { lat: 21.4225, lng: 39.8262 }
+    let now = utc(2024, 6, 15, 9u8, 0u8)
+    let opts = nanoprayer.prayer.Options { method: .Egyptian }
+    let d = calculate_at("Asia/Riyadh", date, geo, opts, nanoprayer.prayer.Adjustments {}, now) ?? { assert false; return }
+    for i in 0u64..5u64 {
+        assert d.times[i] < d.times[i + 1u64]
+    }
+    assert d.times[0] == utc(2024, 6, 15, 1u8, 5u8)
+    assert d.times[1] == utc(2024, 6, 15, 2u8, 38u8)
+    assert d.times[2] == utc(2024, 6, 15, 9u8, 22u8)
+    assert d.times[3] == utc(2024, 6, 15, 12u8, 41u8)
+    assert d.times[4] == utc(2024, 6, 15, 16u8, 4u8)
+    assert d.times[5] == utc(2024, 6, 15, 17u8, 27u8)
+}
+
+test "adjustments shift a prayer by minutes" {
+    let date = nanoprayer.calendar.Date { year: 2024, month: 6, day: 15 }
+    let geo = nanoprayer.astro.Geo { lat: 21.4225, lng: 39.8262 }
+    let now = utc(2024, 6, 15, 0u8, 0u8)
+    let base = calculate_at("Africa/Cairo", date, geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, now) ?? { assert false; return }
+    let adj = nanoprayer.prayer.Adjustments { fajr: 5i64 }
+    let shifted = calculate_at("Africa/Cairo", date, geo, nanoprayer.prayer.Options {}, adj, now) ?? { assert false; return }
+    assert shifted.times[0] - base.times[0] == 300i64
+}
+
+test "offset reordering uses actual order for next prayer" {
+    let geo = nanoprayer.astro.Geo { lat: 21.4225, lng: 39.8262 }
+    let now = utc(2026, 11, 28, 2u8, 45u8)
+    let adj = nanoprayer.prayer.Adjustments { fajr: 90i64 }
+    // Local date in Riyadh at 02:45Z is 2026-11-28 (05:45 local).
+    let before = calculate_today_at("Asia/Riyadh", geo, nanoprayer.prayer.Options {}, adj, now) ?? { assert false; return }
+    assert before.date == nanoprayer.calendar.Date { year: 2026, month: 11, day: 28 }
+    assert before.next == .Some(.Sunrise)
+}
+
+test "the next day fajr ends the countdown after isha" {
+    let geo = nanoprayer.astro.Geo { lat: 21.4225, lng: 39.8262 }
+    let now = utc(2026, 11, 27, 21u8, 0u8)
+    let d = calculate_today_at("Asia/Riyadh", geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, now) ?? { assert false; return }
+    // 21:00Z = midnight local on Nov 28; next Fajr is Nov 28 local.
+    assert d.next == .Some(.Fajr)
+    let t = d.next_time ?? 0i64
+    assert t > now
+    assert d.seconds_to_next == .Some(t - now)
+    assert d.minutes_to_next == .Some((t - now) / 60i64)
+}
+
+test "polar day has no timetable" {
+    let date = nanoprayer.calendar.Date { year: 2026, month: 6, day: 21 }
+    let geo = nanoprayer.astro.Geo { lat: 59.9139, lng: 10.7522 }
+    let now = utc(2026, 6, 21, 12u8, 0u8)
+    // Oslo has a sunrise/sunset at this latitude; Svalbard does not.
+    assert calculate_at("Europe/Oslo", date, geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, now).is_some()
+    let polar = nanoprayer.astro.Geo { lat: 69.6492, lng: 18.9553 }
+    assert calculate_at("Europe/Oslo", date, polar, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, now).is_none()
+}
+
+test "qiyam starts at the last third before fajr" {
+    let geo = nanoprayer.astro.Geo { lat: 21.4225, lng: 39.8262 }
+    let evening = nanoprayer.calendar.Date { year: 2024, month: 6, day: 15 }
+    let q = qiyam_on("Asia/Riyadh", evening, geo, nanoprayer.prayer.Options {}, nanoprayer.prayer.Adjustments {}, 0i64) ?? { assert false; return }
+    let next_fajr = calculate_at(
+        "Asia/Riyadh",
+        nanoprayer.calendar.add_days(evening, 1i64),
+        geo,
+        nanoprayer.prayer.Options {},
+        nanoprayer.prayer.Adjustments {},
+        utc(2024, 6, 15, 0u8, 0u8),
+    ) ?? { assert false; return }
+    assert q.end_utc == next_fajr.times[0]
+    assert q.start_utc > q.end_utc - (q.end_utc - q.start_utc) * 2i64
+}

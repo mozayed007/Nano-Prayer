@@ -1,0 +1,43 @@
+namespace nanoprayer.reminders
+
+priv fn utc(y: i32, mo: u8, d: u8, h: u8, mi: u8) -> i64 {
+    nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year: y, month: mo, day: d }, h, mi, 0u8, 0i64,
+    ) ?? 0i64
+}
+
+test "quiet hours range and wrap" {
+    assert is_quiet_hour(23u8, 22u8, 6u8)
+    assert is_quiet_hour(5u8, 22u8, 6u8)
+    assert !is_quiet_hour(6u8, 22u8, 6u8)
+    assert is_quiet_hour(14u8, 13u8, 17u8)
+    assert !is_quiet_hour(12u8, 13u8, 17u8)
+    assert !is_quiet_hour(22u8, 22u8, 22u8)
+}
+
+test "reminder phases respect 90 second window and before guard" {
+    let cfg = ReminderConfig { before_enabled: true, minutes_before: 15i64, after_enabled: true, minutes_after: 5i64 }
+    let prayer = utc(2026, 12, 23, 12i64.to_u8(), 0u8)
+    let before = prayer - 15i64 * 60i64
+    assert phase_due(cfg, .Before, prayer, before)
+    assert phase_due(cfg, .Before, prayer, before + 89i64)
+    assert !phase_due(cfg, .Before, prayer, before + 90i64)
+    assert phase_due(cfg, .OnTime, prayer, prayer + 1i64)
+    assert !phase_due(cfg, .OnTime, prayer, prayer + 91i64)
+    let after = prayer + 5i64 * 60i64
+    assert phase_due(cfg, .After, prayer, after + 10i64)
+    assert !phase_due(ReminderConfig { enabled: false }, .OnTime, prayer, prayer)
+}
+
+test "volume multiplies and clamps" {
+    assert (volume(0.5, 0.4) - 0.2).abs() < 1.0e-6
+    assert volume(2.0, 2.0) == 1.0
+    assert volume(-1.0, 0.5) == 0.0
+}
+
+test "qiyam is disabled by default" {
+    let c = defaults()
+    assert c[0].enabled && c[0].play_adhan
+    assert !c[6].enabled
+    assert slot_name(6u8) == "Qiyam"
+}

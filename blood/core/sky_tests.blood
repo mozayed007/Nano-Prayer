@@ -1,0 +1,50 @@
+namespace nanoprayer.sky
+
+priv fn cairo_at(hour: u8, minute: u8, day: u8, month: u8, year: i32) -> i64 {
+    // Cairo is UTC+2 in December.
+    nanoprayer.calendar.unix_at_local(
+        nanoprayer.calendar.Date { year, month, day }, hour, minute, 0u8, 2i64 * 3600i64,
+    ) ?? 0i64
+}
+
+test "cairo sky progresses from dawn to night" {
+    let dawn = sky_at(cairo_at(6u8, 15u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    let morning = sky_at(cairo_at(8u8, 30u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    let noon = sky_at(cairo_at(11u8, 56u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    let afternoon = sky_at(cairo_at(15u8, 0u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    let dusk = sky_at(cairo_at(17u8, 25u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    let night = sky_at(cairo_at(21u8, 0u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    assert !dawn.sun.visible && morning.sun.visible && noon.sun.visible
+    assert afternoon.sun.visible && !dusk.sun.visible && !night.sun.visible
+    assert morning.sun.x < noon.sun.x && afternoon.sun.x > noon.sun.x
+    assert noon.sun.y < morning.sun.y && noon.sun.y < afternoon.sun.y
+    assert night.palette.glow.b == dawn.palette.glow.b || night.palette.glow.r != dusk.palette.glow.r
+    assert night.stars > 0.99f32 && noon.stars < 0.01f32
+}
+
+test "moon can be below the horizon at night and above by day" {
+    let night = sky_at(cairo_at(3u8, 0u8, 12u8, 12u8, 2026), 30.0444, 31.2357)
+    let noon = sky_at(cairo_at(12u8, 0u8, 12u8, 12u8, 2026), 30.0444, 31.2357)
+    assert !night.moon.visible
+    assert noon.moon.visible
+    assert noon.moon.phase == 1u8
+    assert noon.moon.fraction < 0.2f32
+    let late = sky_at(cairo_at(21u8, 0u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    let evening = sky_at(cairo_at(18u8, 0u8, 23u8, 12u8, 2026), 30.0444, 31.2357)
+    assert late.moon.fraction > 0.95f32
+    assert late.moon.y < evening.moon.y
+}
+
+test "city coordinates determine the sky at the same instant" {
+    let now = cairo_at(12u8, 0u8, 12u8, 12u8, 2026)
+    assert sky_at(now, 30.0444, 31.2357).sun.visible
+    assert !sky_at(now, 34.05, -118.24).sun.visible
+}
+
+test "polar seasons stay finite without rise or set" {
+    let summer = sky_at(cairo_at(2u8, 0u8, 21u8, 6u8, 2026), 69.65, 18.96)
+    let winter = sky_at(cairo_at(14u8, 0u8, 21u8, 12u8, 2026), 69.65, 18.96)
+    assert summer.sun.visible
+    assert !winter.sun.visible
+    assert !summer.moon.rotation.is_nan() && !winter.moon.rotation.is_nan()
+}

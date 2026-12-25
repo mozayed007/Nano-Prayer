@@ -1,0 +1,720 @@
+/// Native canvas & Gouraud-triangle painting for the illustrated prayer sky,
+/// matching `PrayerSky.svelte` and `SkyPreview.svelte`.
+///
+/// Every polygon fan and stacked quad passes explicit interior sharp-edge flags
+/// (`8u32 | 16u32 | 32u32`) so there are zero radial pizza-slice seams or
+/// horizontal cracks while outer silhouettes remain smoothly antialiased.
+namespace nanoprayer.app.skyview
+
+const EDGE_AB: u32 = 8u32
+const EDGE_BC: u32 = 16u32
+const EDGE_CA: u32 = 32u32
+const EDGE_FAN: u32 = 40u32   // AB + CA sharp; outer BC perimeter AA'd
+const EDGE_ALL: u32 = 56u32   // AB + BC + CA sharp
+
+fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+pub fn color(rgb: nanoprayer.sky.Rgb, alpha: f32) -> ui.Color {
+    ui.Color.srgb(
+        (clamp01(rgb.r) * 255.0).round().to_u8(),
+        (clamp01(rgb.g) * 255.0).round().to_u8(),
+        (clamp01(rgb.b) * 255.0).round().to_u8(),
+        clamp01(alpha),
+    )
+}
+
+fn blend_rgb(a: nanoprayer.sky.Rgb, b: nanoprayer.sky.Rgb, t: f32) -> nanoprayer.sky.Rgb {
+    let k = clamp01(t)
+    nanoprayer.sky.Rgb {
+        r: a.r + (b.r - a.r) * k
+        g: a.g + (b.g - a.g) * k
+        b: a.b + (b.b - a.b) * k
+    }
+}
+
+fn sx(c: ui.canvas.Ctx) -> f32 { c.bounds.w / 500.0 }
+fn sy(c: ui.canvas.Ctx) -> f32 { c.bounds.h / 252.0 }
+
+fn tri_f(mut c: ui.canvas.Ctx, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, ink: ui.Color, flags: u32) {
+    c.tri_solid(ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(bx, by), ui.canvas.Pt.new(cx, cy), ink, flags)
+}
+
+/// Filled rectangle with sharp interior diagonal and AA outer edges.
+fn rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    tri_f(mut c, x, y, x + w, y, x + w, y + h, ink, EDGE_CA)
+    tri_f(mut c, x, y, x + w, y + h, x, y + h, ink, EDGE_AB)
+}
+
+/// Filled rectangle with all edges sharp so stacked/abutting quads have zero cracks.
+fn rect_sharp(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    tri_f(mut c, x, y, x + w, y, x + w, y + h, ink, EDGE_ALL)
+    tri_f(mut c, x, y, x + w, y + h, x, y + h, ink, EDGE_ALL)
+}
+
+/// Seamless filled circle fan: sharp interior spokes, AA outer circumference.
+fn smooth_disc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, segs: i64, ink: ui.Color) {
+    for i in 0i64..segs {
+        let a0 = i.to_f64() * 6.283_185_307_179_586 / segs.to_f64()
+        let a1 = (i + 1i64).to_f64() * 6.283_185_307_179_586 / segs.to_f64()
+        let x0 = cx + r * a0.cos().to_f32()
+        let y0 = cy + r * a0.sin().to_f32()
+        let x1 = cx + r * a1.cos().to_f32()
+        let y1 = cy + r * a1.sin().to_f32()
+        tri_f(mut c, cx, cy, x0, y0, x1, y1, ink, EDGE_FAN)
+    }
+}
+
+/// Smooth Gouraud radial triangle fan (center ink -> perimeter ink) with zero spoke seams.
+fn radial_glow(mut c: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, segs: i64, center_ink: ui.Color, edge_ink: ui.Color) {
+    let center = ui.canvas.Pt.new(cx, cy)
+    for i in 0i64..segs {
+        let a0 = i.to_f64() * 6.283_185_307_179_586 / segs.to_f64()
+        let a1 = (i + 1i64).to_f64() * 6.283_185_307_179_586 / segs.to_f64()
+        let p0 = ui.canvas.Pt.new(cx + r * a0.cos().to_f32(), cy + r * a0.sin().to_f32())
+        let p1 = ui.canvas.Pt.new(cx + r * a1.cos().to_f32(), cy + r * a1.sin().to_f32())
+        c.tri(center, p0, p1, center_ink, edge_ink, edge_ink, EDGE_FAN)
+    }
+}
+
+/// Small crisp star dot rendered via a zero-length round-capped stroke (0 triangles).
+fn star_dot(mut c: ui.canvas.Ctx, x: f32, y: f32, diameter: f32, ink: ui.Color) {
+    c.line(
+        ui.canvas.Pt.new(x, y),
+        ui.canvas.Pt.new(x + 0.02, y),
+        ui.canvas.StrokeStyle { width: diameter, ink, caps: ui.CAP_ROUND },
+    )
+}
+
+/// Subtle 4-point diamond sparkle (4 sharp-center triangles).
+fn sparkle_4pt(mut c: ui.canvas.Ctx, cx: f32, cy: f32, arm: f32, waist: f32, ink: ui.Color) {
+    let n = ui.canvas.Pt.new(cx, cy - arm)
+    let e = ui.canvas.Pt.new(cx + arm, cy)
+    let s = ui.canvas.Pt.new(cx, cy + arm)
+    let w = ui.canvas.Pt.new(cx - arm, cy)
+    let ne = ui.canvas.Pt.new(cx + waist, cy - waist)
+    let se = ui.canvas.Pt.new(cx + waist, cy + waist)
+    let sw = ui.canvas.Pt.new(cx - waist, cy + waist)
+    let nw = ui.canvas.Pt.new(cx - waist, cy - waist)
+    let ctr = ui.canvas.Pt.new(cx, cy)
+    // 4 diamonds around center using 8 small tris? Keep ultra-lean: 4 kite halves via center.
+    c.tri_solid(ctr, nw, n, ink, EDGE_AB | EDGE_CA)
+    c.tri_solid(ctr, n, ne, ink, EDGE_AB | EDGE_CA)
+    c.tri_solid(ctr, ne, e, ink, EDGE_AB | EDGE_CA)
+    c.tri_solid(ctr, e, se, ink, EDGE_AB | EDGE_CA)
+    c.tri_solid(ctr, se, s, ink, EDGE_AB | EDGE_CA)
+    c.tri_solid(ctr, s, sw, ink, EDGE_AB | EDGE_CA)
+    c.tri_solid(ctr, sw, w, ink, EDGE_AB | EDGE_CA)
+    c.tri_solid(ctr, w, nw, ink, EDGE_AB | EDGE_CA)
+}
+
+/// Evaluates an ogee/pointed Islamic dome profile matching `PrayerSky.svelte`.
+/// `u` goes from `0.0` (left springline) through `0.5` (pointed apex) to `1.0` (right springline).
+fn ogee_point(cx: f32, spring_y: f32, half_w: f32, dome_h: f32, u: f32) -> ui.canvas.Pt {
+    if u <= 0.5 {
+        let t = u * 2.0  // 0 at left base -> 1 at apex
+        // Smooth pointed ogee curve: bulges slightly outward near base, tapers to pointed tip.
+        let omt = 1.0 - t
+        let x = cx - half_w * (omt * omt * (1.0 + 0.32 * t) + 0.14 * omt * t)
+        let y = spring_y - dome_h * (t * (1.55 - 0.55 * t))
+        ui.canvas.Pt.new(x, y)
+    } else {
+        let t = (1.0 - u) * 2.0  // 1 at apex -> 0 at right base
+        let omt = 1.0 - t
+        let x = cx + half_w * (omt * omt * (1.0 + 0.32 * t) + 0.14 * omt * t)
+        let y = spring_y - dome_h * (t * (1.55 - 0.55 * t))
+        ui.canvas.Pt.new(x, y)
+    }
+}
+
+/// Ogee/pointed mosque dome with drum, finial spire, and subtle `quad_bezier` ribs.
+fn ogee_dome(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    base_y: f32,
+    half_w: f32,
+    total_h: f32,
+    ink: ui.Color,
+    rib_ink: ui.Color,
+    draw_ribs: bool,
+) {
+    let drum_h = total_h * 0.32
+    let dome_h = total_h * 0.68
+    let spring_y = base_y - drum_h
+    // Drum base (sharp edges so it merges seamlessly with wall and dome).
+    rect_sharp(mut c, cx - half_w, spring_y, half_w * 2.0, drum_h, ink)
+    // Pointed ogee dome fan (12 segments, sharp interior spokes, AA silhouette).
+    let segs = 12i64
+    let center = ui.canvas.Pt.new(cx, spring_y)
+    for i in 0i64..segs {
+        let u0 = i.to_f32() / segs.to_f32()
+        let u1 = (i + 1i64).to_f32() / segs.to_f32()
+        let p0 = ogee_point(cx, spring_y, half_w, dome_h, u0)
+        let p1 = ogee_point(cx, spring_y, half_w, dome_h, u1)
+        c.tri_solid(center, p0, p1, ink, EDGE_FAN)
+    }
+    // Spire finial + orb using crisp strokes (0 extra tris!).
+    let apex_y = spring_y - dome_h
+    let spire_top = apex_y - total_h * 0.16
+    c.line(
+        ui.canvas.Pt.new(cx, apex_y + 1.0),
+        ui.canvas.Pt.new(cx, spire_top),
+        ui.canvas.StrokeStyle { width: (half_w * 0.045).max(1.2), ink, caps: ui.CAP_ROUND },
+    )
+    star_dot(mut c, cx, apex_y - total_h * 0.09, (half_w * 0.11).max(2.6), ink)
+
+    // Subtle dome ribs matching PrayerSky.svelte:31 (`quad_bezier`).
+    if draw_ribs {
+        let rib_st = ui.canvas.StrokeStyle { width: 1.25, ink: rib_ink, caps: ui.CAP_ROUND }
+        c.line(
+            ui.canvas.Pt.new(cx - half_w * 0.90, spring_y),
+            ui.canvas.Pt.new(cx + half_w * 0.90, spring_y),
+            rib_st,
+        )
+        c.line(
+            ui.canvas.Pt.new(cx, apex_y + 1.5),
+            ui.canvas.Pt.new(cx, spring_y),
+            rib_st,
+        )
+        c.quad_bezier(
+            ui.canvas.Pt.new(cx, apex_y + 1.5),
+            ui.canvas.Pt.new(cx + half_w * 0.62, spring_y - dome_h * 0.45),
+            ui.canvas.Pt.new(cx + half_w * 0.54, spring_y),
+            rib_st,
+        )
+        c.quad_bezier(
+            ui.canvas.Pt.new(cx, apex_y + 1.5),
+            ui.canvas.Pt.new(cx - half_w * 0.62, spring_y - dome_h * 0.45),
+            ui.canvas.Pt.new(cx - half_w * 0.54, spring_y),
+            rib_st,
+        )
+    }
+}
+
+/// Tapered mosque minaret with two balconies, spire, finial, and warm lit balcony/window accents.
+fn minaret(
+    mut c: ui.canvas.Ctx,
+    cx: f32,
+    base_y: f32,
+    w: f32,
+    h: f32,
+    ink: ui.Color,
+    lit_ink: ui.Color,
+    show_lights: bool,
+) {
+    // Tapered lower shaft
+    let y_bal1 = base_y - h * 0.60
+    let y_bal2 = base_y - h * 0.77
+    let y_spire_base = base_y - h * 0.87
+    let y_tip = base_y - h
+    let b_hw = w * 0.52
+    let m_hw = w * 0.34
+    let t_hw = w * 0.26
+
+    // Lower shaft quad (sharp edges)
+    tri_f(mut c, cx - b_hw, base_y, cx + b_hw, base_y, cx + m_hw, y_bal1, ink, EDGE_ALL)
+    tri_f(mut c, cx - b_hw, base_y, cx + m_hw, y_bal1, cx - m_hw, y_bal1, ink, EDGE_ALL)
+    // Lower balcony ledge
+    rect_sharp(mut c, cx - w * 0.56, y_bal1 - h * 0.028, w * 1.12, h * 0.032, ink)
+    // Upper shaft
+    rect_sharp(mut c, cx - t_hw, y_bal2, t_hw * 2.0, y_bal1 - y_bal2, ink)
+    // Upper balcony ledge
+    rect_sharp(mut c, cx - w * 0.44, y_bal2 - h * 0.024, w * 0.88, h * 0.026, ink)
+    // Top drum + pointed conical spire
+    rect_sharp(mut c, cx - t_hw * 0.92, y_spire_base, t_hw * 1.84, y_bal2 - y_spire_base, ink)
+    tri_f(mut c, cx - t_hw, y_spire_base, cx + t_hw, y_spire_base, cx, y_tip, ink, EDGE_AB)
+    // Finial needle
+    c.line(
+        ui.canvas.Pt.new(cx, y_tip + 0.5),
+        ui.canvas.Pt.new(cx, y_tip - h * 0.06),
+        ui.canvas.StrokeStyle { width: 1.15, ink, caps: ui.CAP_ROUND },
+    )
+
+    // Warm lit balconies & tiny arched lantern window matching PrayerSky.svelte:23-24
+    if show_lights {
+        let bal_st = ui.canvas.StrokeStyle { width: 1.5, ink: lit_ink, caps: ui.CAP_ROUND }
+        c.line(ui.canvas.Pt.new(cx - w * 0.36, y_bal1 - h * 0.015), ui.canvas.Pt.new(cx + w * 0.36, y_bal1 - h * 0.015), bal_st)
+        c.line(ui.canvas.Pt.new(cx - w * 0.24, y_bal2 - h * 0.012), ui.canvas.Pt.new(cx + w * 0.24, y_bal2 - h * 0.012), bal_st)
+        // Lit arched window between balconies
+        c.line(
+            ui.canvas.Pt.new(cx, y_bal1 - h * 0.06),
+            ui.canvas.Pt.new(cx, y_bal1 - h * 0.115),
+            ui.canvas.StrokeStyle { width: (w * 0.16).max(1.5), ink: lit_ink, caps: ui.CAP_ROUND },
+        )
+    }
+}
+
+/// Smooth 3-stop Gouraud vertical sky gradient (`top -> base -> horizon glow`)
+/// attached to the enclosing container via `View.tris` with zero seams.
+pub fn paint_sky_gradient<Msg>(mut v: ui.View<Msg>, data: nanoprayer.sky.SkyData, w: f32, h: f32) {
+    let pal = data.palette
+    let c_top = color(pal.top, 1.0)
+    let c_mid = color(blend_rgb(pal.base, pal.glow, 0.24), 1.0)
+    let c_low = color(blend_rgb(pal.base, pal.glow, 0.72), 1.0)
+    let c_bot = color(pal.glow, 1.0)
+
+    let y0: f32 = 0.0
+    let y1: f32 = h * 0.44
+    let y2: f32 = h * 0.78
+    let y3: f32 = h
+
+    let tris: [ui.engine.TriInst; 6] = [
+        ui.engine.tri_inst(0.0, y0, w, y0, w, y1, c_top, c_top, c_mid, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y0, w, y1, 0.0, y1, c_top, c_mid, c_mid, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y1, w, y1, w, y2, c_mid, c_mid, c_low, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y1, w, y2, 0.0, y2, c_mid, c_low, c_low, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y2, w, y2, w, y3, c_low, c_low, c_bot, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y2, w, y3, 0.0, y3, c_low, c_bot, c_bot, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+    ]
+    v.tris(tris)
+}
+
+/// Smoothly feathered transparent-to-opaque horizon glow (`0.0 -> 0.14 -> 0.52
+/// -> 0.90 -> 1.0`) so there is zero visible horizontal crease between the upper
+/// `top -> base` sky and the bottom-anchored 500x252 landscape.
+fn paint_horizon_glow<Msg>(mut v: ui.View<Msg>, data: nanoprayer.sky.SkyData, w: f32, h: f32) {
+    let glow = data.palette.glow
+    let c0 = color(glow, 0.0)
+    let c1 = color(glow, 0.14)
+    let c2 = color(glow, 0.52)
+    let c3 = color(glow, 0.90)
+    let c4 = color(glow, 1.0)
+    let y1 = h * 0.28
+    let y2 = h * 0.58
+    let y3 = h * 0.82
+    let tris: [ui.engine.TriInst; 8] = [
+        ui.engine.tri_inst(0.0, 0.0, w, 0.0, w, y1, c0, c0, c1, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, 0.0, w, y1, 0.0, y1, c0, c1, c1, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y1, w, y1, w, y2, c1, c1, c2, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y1, w, y2, 0.0, y2, c1, c2, c2, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y2, w, y2, w, y3, c2, c2, c3, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y2, w, y3, 0.0, y3, c2, c3, c3, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y3, w, y3, w, h, c3, c3, c4, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+        ui.engine.tri_inst(0.0, y3, w, h, 0.0, h, c3, c4, c4, 1.0, ui.engine.NO_CLIP, EDGE_ALL),
+    ]
+    v.tris(tris)
+}
+
+/// Delicate high-sky stars kept strictly in the quiet central band (x: 42%..68%,
+/// y: 16%..86%) so they never touch left headings or the top-right action pill.
+fn paint_upper_stars(mut c: ui.canvas.Ctx, data: nanoprayer.sky.SkyData) {
+    if data.stars <= 0.01 { return }
+    let w = c.bounds.w
+    let h = c.bounds.h
+    let ink = ui.Color.from_rgb(0xfff5d5u32, clamp01(data.stars) * 0.78)
+    let pts: [ui.canvas.Pt; 7] = [
+        .new(0.46, 0.22), .new(0.55, 0.38), .new(0.63, 0.18), .new(0.67, 0.46),
+        .new(0.50, 0.64), .new(0.59, 0.74), .new(0.44, 0.84),
+    ]
+    for i in 0u64..7u64 {
+        let p = pts[i]
+        let d = if i % 3u64 == 0u64 { 1.9 } else { 1.35 }
+        star_dot(mut c, p.x * w, p.y * h, d, ink)
+    }
+}
+
+/// Stars (crisp discs + 4-point sparkles, clear of top-left badge zone),
+/// soft clouds/birds, and two curved mountain ridges with sharp interior edges.
+pub fn paint_land(mut c: ui.canvas.Ctx, data: nanoprayer.sky.SkyData) {
+    let sx = sx(c)
+    let sy = sy(c)
+    let h = c.bounds.h
+
+    // Stars as crisp tiny circular discs + 2 subtle 4-point diamond sparkles.
+    // Coordinates kept clear of the top-left badge zone (x < 175 && y < 48).
+    if data.stars > 0.01 {
+        let alpha = clamp01(data.stars)
+        let ink = ui.Color.from_rgb(0xfff5d5u32, alpha)
+        let stars: [ui.canvas.Pt; 22] = [
+            .new(40.0, 92.0), .new(103.0, 74.0), .new(168.0, 109.0), .new(190.0, 65.0),
+            .new(238.0, 29.0), .new(228.0, 103.0), .new(304.0, 38.0), .new(337.0, 18.0),
+            .new(362.0, 50.0), .new(412.0, 30.0), .new(457.0, 78.0), .new(477.0, 20.0),
+            .new(18.0, 68.0), .new(61.0, 110.0), .new(278.0, 59.0), .new(111.0, 117.0),
+            .new(207.0, 123.0), .new(399.0, 74.0), .new(313.0, 97.0), .new(254.0, 14.0),
+            .new(184.0, 28.0), .new(378.0, 19.0),
+        ]
+        for i in 0u64..22u64 {
+            let p = stars[i]
+            let d = if i % 3u64 == 0u64 { 2.15 } else { 1.45 }
+            star_dot(mut c, p.x * sx, p.y * sy, d, ink)
+        }
+        // Two subtle 4-point diamond sparkles
+        sparkle_4pt(mut c, 214.0 * sx, 50.0 * sy, 3.8 * sx, 0.85 * sx, ink)
+        sparkle_4pt(mut c, 352.0 * sx, 67.0 * sy, 3.2 * sx, 0.75 * sx, ink)
+    }
+
+    // Soft clouds and soaring birds when daylight is active.
+    if data.birds > 0.05 {
+        let b_alpha = clamp01(data.birds)
+        let cloud_ink = ui.Color.from_rgb(0xfff5dau32, b_alpha * 0.28)
+        c.line(ui.canvas.Pt.new(358.0 * sx, 62.0 * sy), ui.canvas.Pt.new(416.0 * sx, 62.0 * sy), ui.canvas.StrokeStyle { width: 9.0 * sy, ink: cloud_ink, caps: ui.CAP_ROUND })
+        c.line(ui.canvas.Pt.new(374.0 * sx, 56.0 * sy), ui.canvas.Pt.new(400.0 * sx, 56.0 * sy), ui.canvas.StrokeStyle { width: 10.0 * sy, ink: cloud_ink, caps: ui.CAP_ROUND })
+        c.line(ui.canvas.Pt.new(12.0 * sx, 102.0 * sy), ui.canvas.Pt.new(76.0 * sx, 102.0 * sy), ui.canvas.StrokeStyle { width: 8.5 * sy, ink: cloud_ink, caps: ui.CAP_ROUND })
+        c.line(ui.canvas.Pt.new(28.0 * sx, 96.0 * sy), ui.canvas.Pt.new(58.0 * sx, 96.0 * sy), ui.canvas.StrokeStyle { width: 9.5 * sy, ink: cloud_ink, caps: ui.CAP_ROUND })
+
+        let bird_st = ui.canvas.StrokeStyle { width: 1.5, ink: color(data.palette.far, b_alpha * 0.85), caps: ui.CAP_ROUND }
+        // Bird 1
+        c.quad_bezier(ui.canvas.Pt.new(32.0 * sx, 81.0 * sy), ui.canvas.Pt.new(39.0 * sx, 80.0 * sy), ui.canvas.Pt.new(42.0 * sx, 85.0 * sy), bird_st)
+        c.quad_bezier(ui.canvas.Pt.new(42.0 * sx, 85.0 * sy), ui.canvas.Pt.new(46.0 * sx, 78.0 * sy), ui.canvas.Pt.new(53.0 * sx, 78.0 * sy), bird_st)
+        // Bird 2
+        c.quad_bezier(ui.canvas.Pt.new(62.0 * sx, 64.0 * sy), ui.canvas.Pt.new(67.0 * sx, 64.0 * sy), ui.canvas.Pt.new(69.0 * sx, 67.0 * sy), bird_st)
+        c.quad_bezier(ui.canvas.Pt.new(69.0 * sx, 67.0 * sy), ui.canvas.Pt.new(72.0 * sx, 62.0 * sy), ui.canvas.Pt.new(77.0 * sx, 62.0 * sy), bird_st)
+        // Bird 3
+        c.quad_bezier(ui.canvas.Pt.new(85.0 * sx, 87.0 * sy), ui.canvas.Pt.new(89.0 * sx, 87.0 * sy), ui.canvas.Pt.new(91.0 * sx, 90.0 * sy), bird_st)
+        c.quad_bezier(ui.canvas.Pt.new(91.0 * sx, 90.0 * sy), ui.canvas.Pt.new(93.0 * sx, 86.0 * sy), ui.canvas.Pt.new(98.0 * sx, 86.0 * sy), bird_st)
+    }
+
+    // Back ridge (smooth 11-strip curve with sharp interior edges, AA crest)
+    let ridge_back = color(data.palette.ridge, 0.55)
+    let back_xs: [f32; 12] = [0.0, 48.0, 96.0, 148.0, 198.0, 246.0, 298.0, 348.0, 398.0, 444.0, 476.0, 500.0]
+    let back_ys: [f32; 12] = [114.0, 134.0, 140.0, 146.0, 162.0, 166.0, 152.0, 146.0, 141.0, 132.0, 121.0, 112.0]
+    for i in 0u64..11u64 {
+        let x0 = back_xs[i] * sx
+        let y0 = back_ys[i] * sy
+        let x1 = back_xs[i + 1u64] * sx
+        let y1 = back_ys[i + 1u64] * sy
+        // Top edge (x0,y0)->(x1,y1) is AB -> leave AA'd; BC and CA sharp.
+        tri_f(mut c, x0, y0, x1, y1, x1, h, ridge_back, EDGE_BC | EDGE_CA)
+        tri_f(mut c, x0, y0, x1, h, x0, h, ridge_back, EDGE_ALL)
+    }
+
+    // Front ridge (opaque ridge color, smooth 11-strip curve)
+    let ridge_front = color(data.palette.ridge, 1.0)
+    let front_ys: [f32; 12] = [154.0, 159.0, 155.0, 161.0, 174.0, 178.0, 172.0, 166.0, 164.0, 156.0, 146.0, 137.0]
+    for i in 0u64..11u64 {
+        let x0 = back_xs[i] * sx
+        let y0 = front_ys[i] * sy
+        let x1 = back_xs[i + 1u64] * sx
+        let y1 = front_ys[i + 1u64] * sy
+        tri_f(mut c, x0, y0, x1, y1, x1, h, ridge_front, EDGE_BC | EDGE_CA)
+        tri_f(mut c, x0, y0, x1, h, x0, h, ridge_front, EDGE_ALL)
+    }
+}
+
+/// Smooth Gouraud radial sun halo + sun disc, and phase-accurate moon disc/crescent.
+pub fn paint_orbs(mut c: ui.canvas.Ctx, data: nanoprayer.sky.SkyData) {
+    let sx = sx(c)
+    let sy = sy(c)
+    if data.sun.visible {
+        let cx = data.sun.x * sx
+        let cy = data.sun.y * sy
+        let r_scale = if sx < sy { sx } else { sy }
+        // Smooth Gouraud radial halo fan: center #ffedbf @ 0.56 -> perimeter @ 0.0
+        radial_glow(
+            mut c, cx, cy, 86.0 * r_scale, 28i64,
+            ui.Color.from_rgb(0xffedbfu32, 0.56),
+            ui.Color.from_rgb(0xffedbfu32, 0.0),
+        )
+        // Crisp sun disc
+        smooth_disc(mut c, cx, cy, 23.0 * r_scale, 24i64, ui.Color.from_rgb(0xfff4c7u32, 1.0))
+    }
+
+    let moon = data.moon
+    if moon.visible && moon.fraction > 0.005 && moon.opacity > 0.02 {
+        let cx = moon.x * sx
+        let cy = moon.y * sy
+        let r_scale = if sx < sy { sx } else { sy }
+        let r = 20.0 * r_scale
+        let op = clamp01(moon.opacity)
+
+        // Subtle dark earthshine disc (matches PrayerSky.svelte:51)
+        let earth_alpha = clamp01(data.stars) * 0.58 * op
+        if earth_alpha > 0.01 {
+            smooth_disc(mut c, cx, cy, r, 20i64, ui.Color.from_rgb(0x182444u32, earth_alpha))
+        }
+
+        // Illuminated lunar lune rotated by moon.rotation, triangulated in 16 slices
+        // with sharp interior edges so it blends cleanly over any sky gradient!
+        let lit_ink = ui.Color.from_rgb(0xfff2cfu32, op * 0.96)
+        let rot = (moon.rotation.to_f64() * 3.141_592_653_589_793 / 180.0)
+        let cos_r = rot.cos().to_f32()
+        let sin_r = rot.sin().to_f32()
+        let frac = clamp01(moon.fraction)
+        let term_scale = 1.0 - 2.0 * frac  // +1 new, 0 half, -1 full
+        let slices = 16i64
+        for i in 0i64..slices {
+            let t0 = -1.0 + 2.0 * i.to_f64() / slices.to_f64()
+            let t1 = -1.0 + 2.0 * (i + 1i64).to_f64() / slices.to_f64()
+            let ly0 = r * t0.to_f32()
+            let ly1 = r * t1.to_f32()
+            let hw0 = r * (1.0 - t0 * t0).max(0.0).sqrt().to_f32()
+            let hw1 = r * (1.0 - t1 * t1).max(0.0).sqrt().to_f32()
+            let rx0 = hw0
+            let rx1 = hw1
+            let lx0 = hw0 * term_scale
+            let lx1 = hw1 * term_scale
+
+            let p00 = ui.canvas.Pt.new(cx + lx0 * cos_r - ly0 * sin_r, cy + lx0 * sin_r + ly0 * cos_r)
+            let p10 = ui.canvas.Pt.new(cx + rx0 * cos_r - ly0 * sin_r, cy + rx0 * sin_r + ly0 * cos_r)
+            let p11 = ui.canvas.Pt.new(cx + rx1 * cos_r - ly1 * sin_r, cy + rx1 * sin_r + ly1 * cos_r)
+            let p01 = ui.canvas.Pt.new(cx + lx1 * cos_r - ly1 * sin_r, cy + lx1 * sin_r + ly1 * cos_r)
+            c.tri_solid(p00, p10, p11, lit_ink, EDGE_AB | EDGE_CA)
+            c.tri_solid(p00, p11, p01, lit_ink, EDGE_AB | EDGE_BC)
+        }
+    }
+}
+
+/// Layered distant mosque silhouettes with pointed ogee domes and minarets.
+pub fn paint_far(mut c: ui.canvas.Ctx, data: nanoprayer.sky.SkyData) {
+    let sx = sx(c)
+    let sy = sy(c)
+    let far_ink = color(data.palette.far, 0.88)
+    let rib_ink = color(data.palette.ridge, 0.12)
+    let lit_ink = ui.Color.from_rgb(0xffdc9bu32, 0.72)
+
+    minaret(mut c, 66.0 * sx, 215.0 * sy, 14.0 * sx * 0.61, 166.0 * sy * 0.61, far_ink, lit_ink, true)
+    ogee_dome(mut c, 111.0 * sx, 203.0 * sy, 42.0 * sx * 0.68, 78.0 * sy * 0.68, far_ink, rib_ink, true)
+    minaret(mut c, 159.0 * sx, 211.0 * sy, 14.0 * sx * 0.47, 166.0 * sy * 0.47, far_ink, lit_ink, false)
+    ogee_dome(mut c, 488.0 * sx, 175.0 * sy, 42.0 * sx * 0.65, 78.0 * sy * 0.65, far_ink, rib_ink, false)
+
+    // Stepped distant city skyline (matching PrayerSky.svelte:68, all sharp edges)
+    rect_sharp(mut c, 0.0, 173.0 * sy, 33.0 * sx, 60.0 * sy, far_ink)
+    rect_sharp(mut c, 33.0 * sx, 183.0 * sy, 20.0 * sx, 50.0 * sy, far_ink)
+    rect_sharp(mut c, 53.0 * sx, 173.0 * sy, 24.0 * sx, 60.0 * sy, far_ink)
+    rect_sharp(mut c, 77.0 * sx, 184.0 * sy, 94.0 * sx, 49.0 * sy, far_ink)
+    rect_sharp(mut c, 171.0 * sx, 197.0 * sy, 47.0 * sx, 36.0 * sy, far_ink)
+    rect_sharp(mut c, 218.0 * sx, 189.0 * sy, 18.0 * sx, 44.0 * sy, far_ink)
+    rect_sharp(mut c, 236.0 * sx, 201.0 * sy, 41.0 * sx, 32.0 * sy, far_ink)
+    rect_sharp(mut c, 277.0 * sx, 185.0 * sy, 20.0 * sx, 48.0 * sy, far_ink)
+    rect_sharp(mut c, 297.0 * sx, 177.0 * sy, 27.0 * sx, 56.0 * sy, far_ink)
+    rect_sharp(mut c, 412.0 * sx, 186.0 * sy, 88.0 * sx, 48.0 * sy, far_ink)
+}
+
+/// Foreground mosque complex: tall minarets with lit balconies + ogee domes with ribs.
+pub fn paint_near(mut c: ui.canvas.Ctx, data: nanoprayer.sky.SkyData) {
+    let sx = sx(c)
+    let sy = sy(c)
+    let near_ink = color(data.palette.near, 0.98)
+    let rib_ink = color(data.palette.ridge, 0.14)
+    let lit_ink = ui.Color.from_rgb(0xffdc9bu32, 0.92)
+
+    minaret(mut c, 322.0 * sx, 219.0 * sy, 15.0 * sx * 0.83, 166.0 * sy * 0.83, near_ink, lit_ink, true)
+    minaret(mut c, 451.0 * sx, 216.0 * sy, 15.0 * sx * 1.19, 166.0 * sy * 1.19, near_ink, lit_ink, true)
+    ogee_dome(mut c, 384.0 * sx, 195.0 * sy, 44.0 * sx * 1.22, 80.0 * sy * 1.22, near_ink, rib_ink, true)
+    ogee_dome(mut c, 333.0 * sx, 214.0 * sy, 44.0 * sx * 0.56, 80.0 * sy * 0.56, near_ink, rib_ink, true)
+    ogee_dome(mut c, 435.0 * sx, 214.0 * sy, 44.0 * sx * 0.56, 80.0 * sy * 0.56, near_ink, rib_ink, true)
+}
+
+/// Draws a single arched glowing mosque window integrated into the foreground wall.
+fn arched_window(mut c: ui.canvas.Ctx, cx: f32, top_y: f32, w: f32, h: f32, ink: ui.Color) {
+    // Round-capped vertical stroke forms the smooth arched crown + jambs.
+    let hw = w * 0.5
+    c.line(
+        ui.canvas.Pt.new(cx, top_y + hw),
+        ui.canvas.Pt.new(cx, top_y + h - hw * 0.4),
+        ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND },
+    )
+    // Flat sill at bottom of arch.
+    rect_sharp(mut c, cx - hw, top_y + h - hw, w, hw, ink)
+}
+
+/// Foreground stepped skyline and clustered arched glowing windows integrated
+/// into the mosque facade (matching `PrayerSky.svelte:78-79`).
+pub fn paint_ground(mut c: ui.canvas.Ctx, data: nanoprayer.sky.SkyData) {
+    let sx = sx(c)
+    let sy = sy(c)
+    let bottom = color(data.palette.near, 1.0)
+    let h = c.bounds.h
+
+    // Stepped foreground silhouette (matching PrayerSky.svelte:78, zero seams).
+    rect_sharp(mut c, 0.0, 181.0 * sy, 19.0 * sx, 71.0 * sy, bottom)
+    rect_sharp(mut c, 19.0 * sx, 191.0 * sy, 35.0 * sx, 61.0 * sy, bottom)
+    rect_sharp(mut c, 54.0 * sx, 186.0 * sy, 15.0 * sx, 66.0 * sy, bottom)
+    rect_sharp(mut c, 69.0 * sx, 205.0 * sy, 64.0 * sx, 47.0 * sy, bottom)
+    rect_sharp(mut c, 133.0 * sx, 191.0 * sy, 27.0 * sx, 61.0 * sy, bottom)
+    rect_sharp(mut c, 160.0 * sx, 205.0 * sy, 14.0 * sx, 47.0 * sy, bottom)
+    rect_sharp(mut c, 174.0 * sx, 198.0 * sy, 64.0 * sx, 54.0 * sy, bottom)
+    rect_sharp(mut c, 238.0 * sx, 208.0 * sy, 32.0 * sx, 44.0 * sy, bottom)
+    rect_sharp(mut c, 270.0 * sx, 184.0 * sy, 17.0 * sx, 68.0 * sy, bottom)
+    rect_sharp(mut c, 287.0 * sx, 199.0 * sy, 24.0 * sx, 53.0 * sy, bottom)
+    rect_sharp(mut c, 311.0 * sx, 189.0 * sy, 30.0 * sx, 63.0 * sy, bottom)
+    rect_sharp(mut c, 341.0 * sx, 177.0 * sy, 86.0 * sx, 75.0 * sy, bottom)
+    rect_sharp(mut c, 427.0 * sx, 189.0 * sy, 40.0 * sx, 63.0 * sy, bottom)
+    rect_sharp(mut c, 467.0 * sx, 199.0 * sy, 33.0 * sx, 53.0 * sy, bottom)
+    // Solid bottom anchor strip to guarantee full coverage to bottom edge.
+    rect_sharp(mut c, 0.0, 212.0 * sy, 500.0 * sx, h - 212.0 * sy, bottom)
+
+    // Clustered arched glowing windows integrated into the mosque wall:
+    // Group 1: Main mosque colonnade (x: 342..427, y: 193..214) - 7 arches
+    let lit = color(data.palette.lights, 0.90)
+    for i in 0u64..7u64 {
+        let cx = (348.5 + i.to_f32() * 12.2) * sx
+        arched_window(mut c, cx, 194.0 * sy, 6.2 * sx, 18.0 * sy, lit)
+    }
+    // Group 2: Mid-left arcade (x: 174..236, y: 201..213) - 5 arches
+    for i in 0u64..5u64 {
+        let cx = (181.0 + i.to_f32() * 12.2) * sx
+        arched_window(mut c, cx, 202.0 * sy, 5.4 * sx, 11.5 * sy, lit)
+    }
+    // Group 3: Far-left facade (x: 22..48, y: 198..209) - 2 arches
+    for i in 0u64..2u64 {
+        let cx = (29.0 + i.to_f32() * 12.5) * sx
+        arched_window(mut c, cx, 198.0 * sy, 5.2 * sx, 10.5 * sy, lit)
+    }
+}
+
+/// Full-bleed illustrated sky widget matching `PrayerSky.svelte`:
+/// a vertical `top -> base` sky gradient fills the entire container while the
+/// aspect-preserved 500x252 landscape (horizon glow, stars, sun/moon, ridges,
+/// mosques, and foreground wall) is anchored flush to the bottom edge so there
+/// is never an empty band below the mosque skyline at any window size.
+/// Pass `h <= 0.0` to fill the parent height (`h: .Fill`), or a positive height in pt.
+pub fn sky_canvas<Msg>(mut v: ui.View<Msg>, id: str, data: nanoprayer.sky.SkyData, w: f32, h: f32) {
+    let cw = if w > 1.0 { w } else { 500.0 }
+    let art_h = if h > 1.0 { h } else { (cw * 252.0 / 500.0).max(160.0) }
+    let bg_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: color(data.palette.top, 1.0)
+            to: color(data.palette.base, 1.0)
+            vertical: true
+        })
+        clip_children: true
+    })
+    let box_h: ui.Sizing = if h > 0.0 { .Fixed { pt: h } } else { .Fill }
+    v.stack(id, ui.Box { w: .Fill, h: box_h, style: bg_st }) { mut v =>
+        v.decorative()
+        // Subtle stars in the upper sky above the bottom-anchored landscape
+        if h <= 0.0 {
+            v.canvas("sky-upper-stars", ui.Size { w: cw, h: 160.0 }) { mut c, _ =>
+                paint_upper_stars(mut c, data)
+            }
+        }
+        // Bottom-anchored 500:252 landscape (matches `.landscape { align-items: end; }`)
+        v.col("sky-bottom-anchor", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.stack("sky-scene", ui.Box { w: .Fill, h: .Fixed { pt: art_h } }) { mut v =>
+                paint_horizon_glow(mut v, data, cw, art_h)
+                v.canvas("sky-art-land", ui.Size { w: cw, h: art_h }) { mut c, _ => paint_land(mut c, data) }
+                v.canvas("sky-art-orbs", ui.Size { w: cw, h: art_h }) { mut c, _ => paint_orbs(mut c, data) }
+                v.canvas("sky-art-far", ui.Size { w: cw, h: art_h }) { mut c, _ => paint_far(mut c, data) }
+                v.canvas("sky-art-near", ui.Size { w: cw, h: art_h }) { mut c, _ => paint_near(mut c, data) }
+                v.canvas("sky-art-ground", ui.Size { w: cw, h: art_h }) { mut c, _ => paint_ground(mut c, data) }
+            }
+        }
+    }
+}
+
+fn clamp_minute(m: i64, lo: i64, hi: i64) -> i64 {
+    if hi <= lo { return lo }
+    if m < lo { lo } else if m > hi { hi } else { m }
+}
+
+/// Custom sky-timeline slider matching `SkyPreview.svelte:119-133`:
+/// multi-stop sky-color Gouraud gradient track + crisp white circular thumb
+/// with navy `#233455` border, supporting pointer drag and keyboard navigation.
+pub fn sky_timeline_slider<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    id: str,
+    label: str,
+    minute: i64,
+    first_minute: i64,
+    last_minute: i64,
+    lat: f64,
+    lng: f64,
+    width: f32,
+    pal: nanoprayer.app.widgets.Palette,
+    on_change: |i64| -> Msg,
+) {
+    let w = if width > 40.0 { width } else { 420.0 }
+    let thumb_sz: f32 = 20.0
+    let track_h: f32 = 10.0
+    let total_h: f32 = 26.0
+    let span_i = if last_minute > first_minute { last_minute - first_minute } else { 1i64 }
+    let clamped = clamp_minute(minute, first_minute, last_minute)
+    let ratio = clamp01((clamped - first_minute).to_f32() / span_i.to_f32())
+    let travel = w - thumb_sz
+    let thumb_x = travel * ratio
+    let pct = (ratio * 100.0).round().to_u64()
+
+    v.stack(id, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: total_h } }) { mut v =>
+        // Interactive drag + keyboard layer
+        let owner = v.scope_id().child("action")
+        let inc_msg = on_change(clamp_minute(clamped + 1i64, first_minute, last_minute))
+        let dec_msg = on_change(clamp_minute(clamped - 1i64, first_minute, last_minute))
+        let page_inc = on_change(clamp_minute(clamped + 30i64, first_minute, last_minute))
+        let page_dec = on_change(clamp_minute(clamped - 30i64, first_minute, last_minute))
+        let min_msg = on_change(first_minute)
+        let max_msg = on_change(last_minute)
+        let action_st = v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0u8)
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+        })
+        v.button_box("action", label, .Fill, .Fill, action_st, inc_msg.clone())
+        v.describe_u64(0u8, pct)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let drag_span = ev.rect.w - thumb_sz
+            let r = if drag_span > 0.0 {
+                clamp01((ev.x - ev.rect.x - thumb_sz * 0.5) / drag_span)
+            } else {
+                0.0
+            }
+            let next = clamp_minute(first_minute + (r.to_f64() * span_i.to_f64()).round().to_i64(), first_minute, last_minute)
+            if next == clamped { .None } else { .Some(on_change(next)) }
+        })
+        v.on_key(.Left, ui.Mods {}, dec_msg.clone())
+        v.on_key(.Down, ui.Mods {}, move dec_msg)
+        v.on_key(.Right, ui.Mods {}, inc_msg.clone())
+        v.on_key(.Up, ui.Mods {}, move inc_msg)
+        v.on_key(.PageDown, ui.Mods {}, move page_dec)
+        v.on_key(.PageUp, ui.Mods {}, move page_inc)
+        v.on_key(.Home, ui.Mods {}, move min_msg)
+        v.on_key(.End, ui.Mods {}, move max_msg)
+
+        // Visual layer: multi-stop sky gradient track + crisp white/navy thumb
+        v.stack("visual", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.row("track-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, |mut v| {
+                let track_st = v.style(ui.Style {
+                    corners: .Capsule
+                    border_w: 1.0
+                    border: .Some(pal.accent_border)
+                    clip_children: true
+                })
+                v.col("track", ui.Box { w: .Fill, h: .Fixed { pt: track_h }, style: track_st }, |mut v| {
+                    // 15 Gouraud horizontal strips sampling the full day's sky colors
+                    let stops = 15i64
+                    let step_w = w / stops.to_f32()
+                    let prev_m = first_minute
+                    let prev_sky = nanoprayer.sky.sky_at(prev_m * 60i64, lat, lng)
+                    let prev_col = color(blend_rgb(prev_sky.palette.base, prev_sky.palette.glow, 0.35), 1.0)
+                    for i in 0i64..stops {
+                        let next_m = first_minute + ((i + 1i64) * span_i) / stops
+                        let next_sky = nanoprayer.sky.sky_at(next_m * 60i64, lat, lng)
+                        let next_col = color(blend_rgb(next_sky.palette.base, next_sky.palette.glow, 0.35), 1.0)
+                        let x0 = i.to_f32() * step_w
+                        let x1 = if i + 1i64 == stops { w } else { (i + 1i64).to_f32() * step_w }
+                        let t0 = ui.engine.tri_inst(x0, 0.0, x1, 0.0, x1, track_h, prev_col, next_col, next_col, 1.0, ui.engine.NO_CLIP, EDGE_ALL)
+                        let t1 = ui.engine.tri_inst(x0, 0.0, x1, track_h, x0, track_h, prev_col, next_col, prev_col, 1.0, ui.engine.NO_CLIP, EDGE_ALL)
+                        v.tri(t0)
+                        v.tri(t1)
+                        prev_col = next_col
+                    }
+                })
+            })
+            let thumb_row_st = v.style(ui.Style {
+                pad: ui.Insets { left: thumb_x, top: 0.0, right: travel - thumb_x, bottom: 0.0 }
+            })
+            v.row("thumb-row", ui.Box { w: .Fill, h: .Fill, align: .Center, style: thumb_row_st }, |mut v| {
+                let thumb_st = v.style(ui.Style {
+                    corners: .Circle
+                    bg: .Some(ui.Color.from_rgb(0x1a2637u32, 1.0))
+                    border_w: 3.0
+                    border: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                    shadow_blur: 5.0
+                    shadow_dy: 1.0
+                    shadow_alpha: 0.45
+                    focus_for: owner
+                })
+                v.col("thumb", ui.Box { w: .Fixed { pt: thumb_sz }, h: .Fixed { pt: thumb_sz }, style: thumb_st }, |mut _v| {})
+            })
+        }
+    }
+}
+
+/// Backwards-compatible single-layer painter (orbs + skyline within one canvas budget).
+pub fn paint(mut c: ui.canvas.Ctx, data: nanoprayer.sky.SkyData) {
+    paint_orbs(mut c, data)
+    paint_far(mut c, data)
+}

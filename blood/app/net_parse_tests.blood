@@ -1,0 +1,309 @@
+namespace nanoprayer.app.net_parse_tests
+
+priv fn np() -> str { "https://github.com/mozayed007/Nano-Prayer/releases" }
+
+// ---------------------------------------------------------------------------
+// Version comparison
+// ---------------------------------------------------------------------------
+
+test "semver comparisons and version stripping" {
+    assert nanoprayer.app.net_parse.compare_semver("0.1.5", "0.1.6") == -1i32
+    assert nanoprayer.app.net_parse.compare_semver("v0.1.6", "0.1.6") == 0i32
+    assert nanoprayer.app.net_parse.compare_semver("0.2.0", "0.1.9") == 1i32
+    assert nanoprayer.app.net_parse.compare_semver("0.1.6", "0.1.6") == 0i32
+    assert nanoprayer.app.net_parse.compare_semver("1.0", "1.0.0") == 0i32
+    assert nanoprayer.app.net_parse.compare_semver("1.0.0-beta", "1.0.0") == 0i32
+    assert nanoprayer.app.net_parse.compare_semver("1.0.0-beta.1", "1.0.0") == 1i32
+    assert nanoprayer.app.net_parse.compare_semver("V0.2.0", "0.10.0") == -1i32
+    assert nanoprayer.app.net_parse.compare_semver("0.1.10", "0.1.9") == 1i32
+    assert nanoprayer.app.net_parse.compare_semver("1.2.3+build", "1.2.3") == 0i32
+    assert nanoprayer.app.net_parse.compare_semver("1..2", "1.0.2") == 0i32
+    assert nanoprayer.app.net_parse.compare_semver("1.x.0", "1.0.0") == 0i32
+    assert nanoprayer.app.net_parse.compare_semver("1", "1.0.1") == -1i32
+
+    assert nanoprayer.app.net_parse.strip_version("v0.1.6") == "0.1.6"
+    assert nanoprayer.app.net_parse.strip_version("V0.1.6") == "0.1.6"
+    assert nanoprayer.app.net_parse.strip_version(" v1.2.3 ") == "1.2.3"
+    assert nanoprayer.app.net_parse.strip_version("1.2.3") == "1.2.3"
+    assert nanoprayer.app.net_parse.strip_version("") == ""
+}
+
+// ---------------------------------------------------------------------------
+// Update check
+// ---------------------------------------------------------------------------
+
+test "update available skips draft and picks published release" {
+    let body = "[{\"tag_name\":\"v0.2.0-draft\",\"name\":\"Draft\",\"draft\":true,\"prerelease\":true,\"html_url\":\"https://example.com/draft\",\"body\":\"draft notes\",\"published_at\":\"2026-12-20T00:00:00Z\"},{\"tag_name\":\"v0.1.6\",\"name\":\"Release 0.1.6\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.6\",\"body\":\"Fixes and improvements\",\"published_at\":\"2026-12-01T10:00:00Z\"}]"
+    let info = nanoprayer.app.net_parse.parse_update_response("0.1.5", 200i32, body)
+    assert info.status == "update"
+    assert info.available
+    assert info.latest_version == "0.1.6"
+    assert info.release_url == "https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.6"
+    assert info.release_notes == "Fixes and improvements"
+    assert info.published_at == "2026-12-01T10:00:00Z"
+    assert !info.is_prerelease
+    assert info.message == "Version 0.1.6 is available!"
+}
+
+test "update accepts first non-draft release without explicit draft key" {
+    let body = "[{\"tag_name\":\"v9.9.9\",\"draft\":true},{\"tag_name\":\"\",\"draft\":false},{\"tag_name\":\"v0.1.6\",\"html_url\":\"\",\"body\":\"\",\"published_at\":\"\"}]"
+    let info = nanoprayer.app.net_parse.parse_update_response("0.1.5", 200i32, body)
+    assert info.status == "update"
+    assert info.available
+    assert info.latest_version == "0.1.6"
+    assert info.release_url == np()
+    assert info.release_notes == ""
+    assert info.published_at == ""
+    assert !info.is_prerelease
+    assert info.message == "Version 0.1.6 is available!"
+}
+
+test "update current version" {
+    let body = "[{\"tag_name\":\"v0.1.6\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://example.com/r\",\"body\":\"notes\",\"published_at\":\"2026-12-01T10:00:00Z\"}]"
+    let info = nanoprayer.app.net_parse.parse_update_response("0.1.6", 200i32, body)
+    assert info.status == "current"
+    assert !info.available
+    assert info.latest_version == "0.1.6"
+    assert info.is_prerelease == false
+    assert info.message == "You are on the latest version."
+}
+
+test "update ahead of latest release" {
+    let body = "[{\"tag_name\":\"v0.1.5\",\"draft\":false,\"prerelease\":false,\"html_url\":\"https://example.com/r\",\"body\":\"notes\",\"published_at\":\"2026-12-01T10:00:00Z\"}]"
+    let info = nanoprayer.app.net_parse.parse_update_response("0.2.0", 200i32, body)
+    assert info.status == "ahead"
+    assert !info.available
+    assert info.latest_version == "0.1.5"
+    assert info.message == "You are on 0.2.0, which is newer than the latest public release (0.1.5)."
+}
+
+test "update prerelease messages" {
+    let body = "[{\"tag_name\":\"v0.2.0-beta.1\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://example.com/pre\",\"body\":\"beta notes\",\"published_at\":\"2026-12-10T10:00:00Z\"}]"
+    let avail = nanoprayer.app.net_parse.parse_update_response("0.1.5", 200i32, body)
+    assert avail.status == "update"
+    assert avail.available
+    assert avail.is_prerelease
+    assert avail.latest_version == "0.2.0-beta.1"
+    assert avail.message == "Version 0.2.0-beta.1 (pre-release) is available!"
+
+    let cur = nanoprayer.app.net_parse.parse_update_response("0.2.0-beta.1", 200i32, body)
+    assert cur.status == "current"
+    assert !cur.available
+    assert cur.is_prerelease
+    assert cur.latest_version == "0.2.0-beta.1"
+    assert cur.message == "You are on the latest version. You are on the latest pre-release."
+}
+
+test "update empty array and all-draft array" {
+    let empty = nanoprayer.app.net_parse.parse_update_response("0.1.5", 200i32, "[]")
+    assert empty.status == "empty"
+    assert !empty.available
+    assert empty.latest_version == ""
+    assert empty.release_url == np()
+    assert empty.release_notes == ""
+    assert empty.published_at == ""
+    assert !empty.is_prerelease
+    assert empty.message == "No public releases available yet."
+
+    let drafts = "[{\"tag_name\":\"v0.2.0\",\"draft\":true},{\"tag_name\":\"\",\"draft\":false},{\"draft\":false}]"
+    let no_pub = nanoprayer.app.net_parse.parse_update_response("0.1.5", 200i32, drafts)
+    assert no_pub.status == "empty"
+    assert !no_pub.available
+    assert no_pub.message == "No public releases available yet."
+    assert no_pub.release_url == np()
+}
+
+test "update http errors and rate limit" {
+    let r403 = nanoprayer.app.net_parse.parse_update_response("0.1.5", 403i32, "{\"message\":\"rate limit\"}")
+    assert r403.status == "error"
+    assert !r403.available
+    assert r403.message == "GitHub API rate limited. Try again later."
+    assert r403.release_url == np()
+    assert r403.latest_version == ""
+
+    let r404 = nanoprayer.app.net_parse.parse_update_response("0.1.5", 404i32, "{}")
+    assert r404.status == "empty"
+    assert !r404.available
+    assert r404.message == "No releases found yet."
+    assert r404.release_url == np()
+
+    let r0 = nanoprayer.app.net_parse.parse_update_response("0.1.5", 0i32, "anything")
+    assert r0.status == "error"
+    assert !r0.available
+    assert r0.message == "Could not reach GitHub. Check your network, then try again."
+    assert r0.release_url == np()
+
+    let r500 = nanoprayer.app.net_parse.parse_update_response("0.1.5", 500i32, "[]")
+    assert r500.status == "error"
+    assert !r500.available
+    assert r500.message == "GitHub API returned 500."
+    assert r500.release_url == np()
+
+    let r199 = nanoprayer.app.net_parse.parse_update_response("0.1.5", 199i32, "[]")
+    assert r199.status == "error"
+    assert r199.message == "GitHub API returned 199."
+
+    let r300 = nanoprayer.app.net_parse.parse_update_response("0.1.5", 300i32, "[]")
+    assert r300.status == "error"
+    assert r300.message == "GitHub API returned 300."
+}
+
+test "update decodes escaped body url and unicode" {
+    let body = "[{\"tag_name\":\"v1.0.0\",\"html_url\":\"https:\\/\\/github.com\\/mozayed007\\/Nano-Prayer\\/releases\\/tag\\/v1.0.0\",\"body\":\"Line 1\\nLine 2\\tTabbed\\r\\n\\\"Quoted\\\" and \\\\ backslash \\u0041\\u00e9\",\"published_at\":\"2026-12-01T10:00:00Z\",\"draft\":false,\"prerelease\":false}]"
+    let info = nanoprayer.app.net_parse.parse_update_response("0.9.0", 200i32, body)
+    assert info.status == "update"
+    assert info.latest_version == "1.0.0"
+    assert info.release_url == "https://github.com/mozayed007/Nano-Prayer/releases/tag/v1.0.0"
+    let parts: Vec<str> = Vec.new()
+    parts.push("Line 1\nLine 2\tTabbed\r\n")
+    parts.push("\"Quoted\" and \\ backslash A")
+    parts.push("é")
+    assert info.release_notes == std.text.join(parts, "")
+    assert info.published_at == "2026-12-01T10:00:00Z"
+}
+
+test "update parses pretty printed json with nested objects" {
+    let body = "[\n  {\n    \"url\": \"https://api.github.com/repos/mozayed007/Nano-Prayer/releases/1\",\n    \"assets\": [{\"name\": \"a.zip\", \"url\": \"https://example.com/a\"}],\n    \"author\": {\"login\": \"mozayed007\", \"tag_name\": \"nested-ignored\"},\n    \"tag_name\": \"v0.3.0\",\n    \"draft\": false,\n    \"prerelease\": false,\n    \"html_url\": \"https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.3.0\",\n    \"body\": \"## Changes\\n- item {\\\"brace\\\": true}\\n- another\",\n    \"published_at\": \"2026-12-15T12:30:00Z\"\n  }\n]"
+    let info = nanoprayer.app.net_parse.parse_update_response("v0.2.5", 200i32, body)
+    assert info.status == "update"
+    assert info.available
+    assert info.latest_version == "0.3.0"
+    assert info.release_url == "https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.3.0"
+    assert info.release_notes == "## Changes\n- item {\"brace\": true}\n- another"
+    assert info.published_at == "2026-12-15T12:30:00Z"
+    assert info.message == "Version 0.3.0 is available!"
+}
+
+test "update non-array successful body reports error" {
+    let info = nanoprayer.app.net_parse.parse_update_response("0.1.5", 200i32, "{\"message\":\"unexpected\"}")
+    assert info.status == "error"
+    assert !info.available
+    assert info.message == "Could not parse GitHub releases response."
+    assert info.release_url == np()
+}
+
+// ---------------------------------------------------------------------------
+// Hijri auto-align
+// ---------------------------------------------------------------------------
+
+test "hijri parses realistic aladhan response and ignores adjustedHijri" {
+    let body = "{\"code\":200,\"status\":\"OK\",\"data\":{\"date\":\"07-10-1447\",\"hijri\":{\"date\":\"07-10-1447\",\"day\":\"10\",\"weekday\":{\"number\":4,\"en\":\"Al Khamees\",\"ar\":\"الخميس\"},\"month\":{\"number\":7,\"en\":\"Rajab\",\"ar\":\"رجب\"},\"year\":\"1447\",\"designation\":{\"abbreviated\":\"AH\",\"expanded\":\"Anno Hegirae\"},\"holidays\":[]},\"gregorian\":{\"date\":\"26-01-2026\",\"day\":\"26\",\"month\":{\"number\":1,\"en\":\"January\"},\"year\":\"2026\"},\"adjustedHijri\":{\"date\":\"08-08-1448\",\"day\":\"8\",\"month\":{\"number\":8,\"en\":\"Sha'ban\"},\"year\":\"1448\"}}}"
+    let got = nanoprayer.app.net_parse.parse_hijri_response(body) ?? { assert false; return }
+    assert got.year == 1447i32
+    assert got.month == 7u8
+    assert got.day == 10u8
+}
+
+test "hijri supports numeric fields and string month and adjusted first" {
+    let body = "{\"data\":{\"adjustedHijri\":{\"day\":\"1\",\"month\":{\"number\":1},\"year\":\"1000\"},\"hijri\":{\"month\":{\"number\":\"12\",\"en\":\"Dhul Hijjah\"},\"year\":1447,\"day\":1}},\"code\":200}"
+    let got = nanoprayer.app.net_parse.parse_hijri_response(body) ?? { assert false; return }
+    assert got.year == 1447i32
+    assert got.month == 12u8
+    assert got.day == 1u8
+
+    let month_num = "{\"data\":{\"hijri\":{\"day\":\"30\",\"month\":3,\"year\":\"1\"}}}"
+    let got2 = nanoprayer.app.net_parse.parse_hijri_response(month_num) ?? { assert false; return }
+    assert got2.year == 1i32
+    assert got2.month == 3u8
+    assert got2.day == 30u8
+
+    let pretty = "{\n  \"code\": 200,\n  \"data\": {\n    \"hijri\": {\n      \"year\": \"1447\",\n      \"month\": { \"en\": \"Rajab\", \"number\": 7 },\n      \"day\": \"09\"\n    }\n  }\n}"
+    let got3 = nanoprayer.app.net_parse.parse_hijri_response(pretty) ?? { assert false; return }
+    assert got3.year == 1447i32
+    assert got3.month == 7u8
+    assert got3.day == 9u8
+}
+
+test "hijri rejects missing and out of range values" {
+    assert nanoprayer.app.net_parse.parse_hijri_response("").is_none()
+    assert nanoprayer.app.net_parse.parse_hijri_response("{}").is_none()
+    assert nanoprayer.app.net_parse.parse_hijri_response("[]").is_none()
+    assert nanoprayer.app.net_parse.parse_hijri_response("{\"data\":{}}").is_none()
+    assert nanoprayer.app.net_parse.parse_hijri_response("{\"data\":{\"hijri\":null}}").is_none()
+
+    let month0 = "{\"data\":{\"hijri\":{\"year\":\"1447\",\"month\":{\"number\":0},\"day\":\"10\"}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(month0).is_none()
+    let month13 = "{\"data\":{\"hijri\":{\"year\":\"1447\",\"month\":{\"number\":13},\"day\":\"10\"}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(month13).is_none()
+    let day0 = "{\"data\":{\"hijri\":{\"year\":\"1447\",\"month\":{\"number\":7},\"day\":\"0\"}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(day0).is_none()
+    let day31 = "{\"data\":{\"hijri\":{\"year\":\"1447\",\"month\":{\"number\":7},\"day\":31}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(day31).is_none()
+    let year0 = "{\"data\":{\"hijri\":{\"year\":0,\"month\":{\"number\":7},\"day\":10}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(year0).is_none()
+    let year10000 = "{\"data\":{\"hijri\":{\"year\":\"10000\",\"month\":{\"number\":7},\"day\":10}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(year10000).is_none()
+    let badText = "{\"data\":{\"hijri\":{\"year\":\"abc\",\"month\":{\"number\":7},\"day\":10}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(badText).is_none()
+    let missingDay = "{\"data\":{\"hijri\":{\"year\":\"1447\",\"month\":{\"number\":7}}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(missingDay).is_none()
+    let missingYear = "{\"data\":{\"hijri\":{\"month\":{\"number\":7},\"day\":10}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(missingYear).is_none()
+    let badHijriGoodAdjusted = "{\"data\":{\"hijri\":{\"year\":\"1447\",\"month\":{\"number\":13},\"day\":10},\"adjustedHijri\":{\"year\":\"1447\",\"month\":{\"number\":7},\"day\":10}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(badHijriGoodAdjusted).is_none()
+    let missingMonthNumber = "{\"data\":{\"hijri\":{\"year\":\"1447\",\"month\":{\"en\":\"Rajab\"},\"day\":10}}}"
+    assert nanoprayer.app.net_parse.parse_hijri_response(missingMonthNumber).is_none()
+}
+
+// ---------------------------------------------------------------------------
+// Geolocation
+// ---------------------------------------------------------------------------
+
+test "geo parses realistic ipwho response" {
+    let body = "{\"ip\":\"197.44.10.20\",\"success\":true,\"type\":\"IPv4\",\"continent\":\"Africa\",\"continent_code\":\"AF\",\"country\":\"Egypt\",\"country_code\":\"EG\",\"region\":\"Cairo\",\"region_code\":\"C\",\"city\":\"Cairo\",\"latitude\":30.0626,\"longitude\":31.2497,\"is_eu\":false,\"postal\":\"11511\",\"calling_code\":\"20\",\"capital\":\"Cairo\",\"borders\":\"LY,SD\",\"flag\":{\"img\":\"https://cdn.ipwhois.io/flags/eg.svg\",\"emoji\":\"🇪🇬\",\"emoji_unicode\":\"U+1F1EA U+1F1EC\"},\"connection\":{\"asn\":1234,\"org\":\"Example ISP\",\"isp\":\"Example\",\"domain\":\"example.com\"},\"timezone\":{\"id\":\"Africa/Cairo\",\"abbr\":\"EET\",\"is_dst\":false,\"offset\":7200,\"utc\":\"+02:00\",\"current_time\":\"2026-12-23T14:00:00+02:00\"}}"
+    let geo = nanoprayer.app.net_parse.parse_geo_response(body) ?? { assert false; return }
+    assert geo.latitude == 30.0626f64
+    assert geo.longitude == 31.2497f64
+    assert geo.city == "Cairo"
+    assert geo.country == "Egypt"
+    assert geo.country_code == "EG"
+    assert geo.timezone == "Africa/Cairo"
+}
+
+test "geo handles negative coordinates shuffled keys and pretty whitespace" {
+    let body = "{\n  \"timezone\": {\"abbr\": \"ART\", \"id\": \"America/Argentina/Buenos_Aires\"},\n  \"city\": \"Buenos Aires\",\n  \"longitude\": -58.3816,\n  \"latitude\": -34.6037,\n  \"country_code\": \"AR\",\n  \"country\": \"Argentina\",\n  \"success\": true\n}"
+    let geo = nanoprayer.app.net_parse.parse_geo_response(body) ?? { assert false; return }
+    assert geo.latitude == -34.6037f64
+    assert geo.longitude == -58.3816f64
+    assert geo.city == "Buenos Aires"
+    assert geo.country == "Argentina"
+    assert geo.country_code == "AR"
+    assert geo.timezone == "America/Argentina/Buenos_Aires"
+}
+
+test "geo decodes unicode escapes and ignores nested decoys" {
+    let body = "{\"success\":true,\"connection\":{\"city\":\"Wrong\",\"latitude\":1.5,\"longitude\":2.5,\"timezone\":{\"id\":\"Wrong/Zone\"}},\"latitude\":48.1351,\"longitude\":11.582,\"city\":\"M\\u00fcnchen\",\"country\":\"Germany\",\"country_code\":\"DE\",\"timezone\":{\"id\":\"Europe/Berlin\",\"city\":\"Wrong\"}}"
+    let geo = nanoprayer.app.net_parse.parse_geo_response(body) ?? { assert false; return }
+    assert geo.latitude == 48.1351f64
+    assert geo.longitude == 11.582f64
+    assert geo.city == "München"
+    assert geo.country == "Germany"
+    assert geo.country_code == "DE"
+    assert geo.timezone == "Europe/Berlin"
+}
+
+test "geo rejects failed or incomplete responses" {
+    assert nanoprayer.app.net_parse.parse_geo_response("").is_none()
+    assert nanoprayer.app.net_parse.parse_geo_response("{}").is_none()
+    assert nanoprayer.app.net_parse.parse_geo_response("not json").is_none()
+    let failed = "{\"success\":false,\"latitude\":30.0626,\"longitude\":31.2497,\"city\":\"Cairo\",\"country\":\"Egypt\",\"country_code\":\"EG\",\"timezone\":{\"id\":\"Africa/Cairo\"}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(failed).is_none()
+    let noLat = "{\"success\":true,\"longitude\":31.2497,\"city\":\"Cairo\",\"timezone\":{\"id\":\"Africa/Cairo\"}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(noLat).is_none()
+    let noLon = "{\"success\":true,\"latitude\":30.0626,\"city\":\"Cairo\",\"timezone\":{\"id\":\"Africa/Cairo\"}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(noLon).is_none()
+    let noCity = "{\"success\":true,\"latitude\":30.0626,\"longitude\":31.2497,\"timezone\":{\"id\":\"Africa/Cairo\"}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(noCity).is_none()
+    let emptyCity = "{\"success\":true,\"latitude\":30.0626,\"longitude\":31.2497,\"city\":\"\",\"timezone\":{\"id\":\"Africa/Cairo\"}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(emptyCity).is_none()
+    let noTz = "{\"success\":true,\"latitude\":30.0626,\"longitude\":31.2497,\"city\":\"Cairo\"}"
+    assert nanoprayer.app.net_parse.parse_geo_response(noTz).is_none()
+    let tzString = "{\"success\":true,\"latitude\":30.0626,\"longitude\":31.2497,\"city\":\"Cairo\",\"timezone\":\"Africa/Cairo\"}"
+    assert nanoprayer.app.net_parse.parse_geo_response(tzString).is_none()
+    let noTzId = "{\"success\":true,\"latitude\":30.0626,\"longitude\":31.2497,\"city\":\"Cairo\",\"timezone\":{\"abbr\":\"EET\"}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(noTzId).is_none()
+    let badLat = "{\"success\":true,\"latitude\":\"abc\",\"longitude\":31.2497,\"city\":\"Cairo\",\"timezone\":{\"id\":\"Africa/Cairo\"}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(badLat).is_none()
+    let nestedOnly = "{\"success\":true,\"connection\":{\"latitude\":30.0626,\"longitude\":31.2497,\"city\":\"Cairo\",\"timezone\":{\"id\":\"Africa/Cairo\"}}}"
+    assert nanoprayer.app.net_parse.parse_geo_response(nestedOnly).is_none()
+}

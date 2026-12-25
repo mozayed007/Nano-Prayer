@@ -1,0 +1,551 @@
+namespace nanoprayer.app
+
+priv fn test_date(y: i32, m: u8, d: u8) -> nanoprayer.calendar.Date {
+    nanoprayer.calendar.Date { year: y, month: m, day: d }
+}
+
+priv fn test_noon_cairo() -> i64 {
+    nanoprayer.zone.utc_for_local("Africa/Cairo", test_date(2026, 12, 23), 12i64 * 60i64)
+}
+
+test "reminder preview alert toggles and sound intent" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    assert s.alert.active == false
+    test_reminder(mut s, 0u8, now)
+    assert s.alert.active
+    assert s.alert.slot == 0u8
+    assert s.alert.title.len() > 0u64
+    assert s.sound_playing
+    assert s.audio_cmd == 2u8
+    respond_alert(mut s, .Dismiss, now)
+    assert !s.alert.active
+    assert s.audio_cmd == 4u8
+    assert !s.sound_playing
+}
+
+test "prayed action records completion in history" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    test_reminder(mut s, 2u8, now)
+    respond_alert(mut s, .Prayed, now)
+    assert s.completed[2]
+    assert s.stats_total == 1u64
+    assert s.history.len() >= 1u64
+    assert nanoprayer.statistics.get_mask(s.history, s.stats_date) == 4u8
+    assert s.save_requested
+}
+
+test "remind snoozes for five minutes and dismiss cancels it" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    test_reminder(mut s, 1u8, now)
+    s.alert.can_remind = true
+    respond_alert(mut s, .Remind, now)
+    assert !s.alert.active
+    assert s.repeats.len() == 1u64
+    assert s.repeats[0].deadline == now + 300i64
+    assert s.repeats[0].count == 1u8
+    // Not due yet, so evaluating alerts leaves it pending.
+    evaluate_alerts(mut s, now + 299i64)
+    assert s.repeats[0].deadline == now + 300i64
+    // Due at five minutes: dispatches a repeat alert with a higher count.
+    evaluate_alerts(mut s, now + 300i64)
+    assert s.alert.active
+    assert s.alert.kind == .Repeat
+    respond_alert(mut s, .Dismiss, now + 300i64)
+    assert s.repeats[0].deadline == 0i64
+}
+
+test "agenda draft create edit validate and delete" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    open_agenda_new(mut s, 1u64)
+    assert s.draft.active
+    assert s.draft.kind == .Alarm
+    s.draft.title = "Fajr study".clone()
+    s.draft.date_text = "2026-12-23".clone()
+    s.draft.time_text = "07:15".clone()
+    s.draft.recurrence = .Weekly
+    save_agenda_draft(mut s)
+    assert !s.draft.active
+    assert s.agenda.len() == 1u64
+    assert s.agenda[0].title == "Fajr study"
+    assert s.agenda[0].time_minute == 435i64
+    assert s.save_requested
+    assert nanoprayer.agenda.occurs_on(s.agenda[0], test_date(2026, 12, 30), 0i64)
+    assert !nanoprayer.agenda.occurs_on(s.agenda[0], test_date(2026, 12, 31), 0i64)
+
+    open_agenda_edit(mut s, 0u64)
+    assert s.draft.active
+    assert s.draft.title == "Fajr study"
+    s.draft.title = "Edited study".clone()
+    save_agenda_draft(mut s)
+    assert s.agenda.len() == 1u64
+    assert s.agenda[0].title == "Edited study"
+
+    delete_agenda(mut s, 0u64)
+    assert s.agenda.len() == 0u64
+}
+
+test "invalid agenda drafts keep the editor open with an error" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    open_agenda_new(mut s, 0u64)
+    s.draft.title = "Bad date".clone()
+    s.draft.date_text = "2026-02-30".clone()
+    save_agenda_draft(mut s)
+    assert s.draft.active
+    assert s.draft.error.len() > 0u64
+    assert s.agenda.len() == 0u64
+}
+
+test "toggle completion persists today mask and streaks" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    for i in 0..6u64 {
+        toggle_completed(mut s, i)
+    }
+    assert today_mask(s) == 63u8
+    assert s.stats_total == 6u64
+    let (cur, best) = streaks(s)
+    assert cur == 1u64
+    assert best == 1u64
+    let p = history_for_period(s, s.stats_date, s.stats_date)
+    assert p.completed == 6u64
+    assert p.expected == 6u64
+    toggle_completed(mut s, 5u64)
+    assert s.stats_total == 5u64
+    let (cur2, _best2) = streaks(s)
+    assert cur2 == 0u64
+}
+
+test "quiet hours suppress scheduled dispatch" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    test_reminder(mut s, 0u8, now)
+    s.alert.active = false
+    assert quiet_now(s, now) == false
+}
+
+test "custom sound selection drives preview intent" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    s.selected_reminder = 2u8
+    s.custom_adhan[2] = "C:/sounds/test.mp3".clone()
+    preview_adhan_sound(mut s)
+    assert s.sound_playing
+    assert s.audio_cmd == 5u8
+    assert s.audio_path == "C:/sounds/test.mp3"
+    s.custom_adhan[2] = "".clone()
+    preview_adhan_sound(mut s)
+    assert s.audio_cmd == 1u8
+    assert s.audio_path == ""
+    s.custom_reminder[2] = "C:/sounds/alert.wav".clone()
+    preview_reminder_sound(mut s)
+    assert s.audio_cmd == 5u8
+    assert s.audio_path == "C:/sounds/alert.wav"
+}
+
+test "scheduled audio blocks previews and preview stop until it ends" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    // Scheduled (non-preview) playback in progress.
+    queue_bundled_audio(mut s, 1u8, 0.7f32)
+    assert s.sound_playing
+    assert !s.audio_preview
+    preview_adhan_sound(mut s)
+    assert s.audio_cmd == 1u8
+    assert s.status == "Wait for the active alert to finish."
+    preview_reminder_sound(mut s)
+    assert s.audio_cmd == 1u8
+    test_classic_sound(mut s)
+    assert s.audio_cmd == 1u8
+    request_stop_audio(mut s)
+    assert s.audio_cmd == 1u8
+    // A preview may replace itself and may be stopped.
+    let s2 = initial_state(now)
+    preview_reminder_sound(mut s2)
+    assert s2.audio_preview
+    assert s2.audio_cmd == 3u8
+    preview_adhan_sound(mut s2)
+    assert s2.audio_cmd == 2u8
+    request_stop_audio(mut s2)
+    assert s2.audio_cmd == 4u8
+    assert !s2.sound_playing
+}
+
+test "scheduled custom audio records its bundled fallback kind" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    s.custom_adhan[0] = "C:/sounds/missing.mp3".clone()
+    test_reminder(mut s, 0u8, now)
+    assert s.audio_cmd == 5u8
+    assert s.audio_fallback == 2u8
+    assert !s.audio_preview
+    let s2 = initial_state(now)
+    s2.custom_reminder[2] = "C:/sounds/missing.wav".clone()
+    s2.selected_reminder = 2u8
+    preview_reminder_sound(mut s2)
+    assert s2.audio_cmd == 5u8
+    assert s2.audio_fallback == 0u8
+    assert s2.audio_preview
+}
+
+test "agenda alarm dispatches notification and custom audio without popup" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    let item = nanoprayer.agenda.Item {
+        id: 7u64
+        title: "Alarm test"
+        kind: .Alarm
+        play_sound: true
+        sound_path: "C:/sounds/ring.mp3"
+    }
+    dispatch_agenda_alarm(mut s, item, now, now)
+    assert s.notify_pending
+    assert s.notify_title == "Alarm test"
+    assert s.notify_body == "NanoPrayer"
+    assert s.audio_cmd == 5u8
+    assert s.audio_path == "C:/sounds/ring.mp3"
+    assert !s.alert.active
+}
+
+test "events clear alarm-only fields on save" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    open_agenda_new(mut s, 0u64)
+    s.draft.title = "Event test".clone()
+    s.draft.date_text = "2026-12-23".clone()
+    s.draft.time_text = "10:00".clone()
+    s.draft.timing = .BeforeFajr
+    s.draft.play_sound = true
+    s.draft.sound_path = "C:/sounds/x.mp3".clone()
+    save_agenda_draft(mut s)
+    assert s.agenda.len() == 1u64
+    assert s.agenda[0].timing == .Fixed
+    assert s.agenda[0].play_sound == false
+    assert s.agenda[0].sound_path == ""
+    assert s.agenda[0].time_minute == 600i64
+    assert s.agenda_saved
+}
+
+test "agenda calendar switch round trips dates" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    open_agenda_new(mut s, 0u64)
+    s.draft.date_text = "2026-12-23".clone()
+    s.draft.calendar = .Hijri
+    convert_draft_calendar(mut s)
+    assert s.draft.calendar == .Hijri
+    assert s.draft.date_text == "1448-07-13"
+    s.draft.calendar = .Gregorian
+    convert_draft_calendar(mut s)
+    assert s.draft.calendar == .Gregorian
+    assert s.draft.date_text == "2026-12-23"
+}
+
+test "hijri observed alignment sets offset within three days" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    s.settings.hijri_offset = 2i64
+    let observed = nanoprayer.app.net_parse.HijriObserved { year: 1448i32, month: 7u8, day: 13u8 }
+    assert apply_hijri_observed(mut s, observed, test_date(2026, 12, 23))
+    assert s.settings.hijri_offset == 0i64
+    let earlier = nanoprayer.app.net_parse.HijriObserved { year: 1448i32, month: 7u8, day: 12u8 }
+    assert apply_hijri_observed(mut s, earlier, test_date(2026, 12, 23))
+    assert s.settings.hijri_offset == -1i64
+    let far = nanoprayer.app.net_parse.HijriObserved { year: 1448i32, month: 1u8, day: 1u8 }
+    assert !apply_hijri_observed(mut s, far, test_date(2026, 12, 23))
+}
+
+test "geo info adds and reuses one custom city" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    let before = s.cities.len()
+    let geo = nanoprayer.app.net_parse.GeoInfo {
+        latitude: 30.1
+        longitude: 31.2
+        city: "Testville"
+        country: "Testland"
+        country_code: "TL"
+        timezone: "Africa/Cairo"
+    }
+    assert apply_geo_info(mut s, geo)
+    assert s.cities.len() == before + 1u64
+    assert s.custom_city_index >= 0i64
+    assert s.city_index == s.cities.len() - 1u64
+    assert nanoprayer.app.active_city(s).name == "Testville"
+    assert saved_contains(s, s.city_index)
+    let geo2 = nanoprayer.app.net_parse.GeoInfo {
+        latitude: 30.2
+        longitude: 31.3
+        city: "Testville Two"
+        country: "Testland"
+        country_code: "TL"
+        timezone: "Africa/Cairo"
+    }
+    assert apply_geo_info(mut s, geo2)
+    assert s.cities.len() == before + 1u64
+    assert nanoprayer.app.active_city(s).name == "Testville Two"
+}
+
+test "extended statistics wrappers use due prayers and per-prayer counts" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    toggle_completed(mut s, 0u64)
+    toggle_completed(mut s, 2u64)
+    let due = today_due(s)
+    assert due[0u64] && due[1u64] && due[2u64]
+    assert !due[3u64] && !due[4u64] && !due[5u64]
+    let detail = stats_detail(s, s.stats_date, s.stats_date)
+    assert detail.expected == 3u64
+    assert detail.completed == 2u64
+    assert detail.per_completed[0] == 1u64
+    assert detail.per_completed[2] == 1u64
+    assert detail.per_expected[0] == 1u64
+    assert detail.per_expected[3] == 0u64
+    assert detail.timeline.len() == 1u64
+    assert stats_total_logged(s) == 2u64
+    let (cur, best) = stats_streaks_ext(s)
+    assert cur == 0u64
+    assert best == 0u64
+}
+
+test "update info and error state copy fields" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    let info = nanoprayer.app.net_parse.UpdateInfo {
+        status: "update"
+        available: true
+        latest_version: "0.1.22"
+        release_url: "https://example.test/release"
+        release_notes: "Notes"
+        published_at: "2026-12-23T00:00:00Z"
+        is_prerelease: false
+        message: "Version 0.1.22 is available!"
+    }
+    apply_update_info(mut s, info)
+    assert s.update_checked && !s.update_checking
+    assert s.update_available && s.update_state == "update"
+    assert s.update_latest == "0.1.22"
+    assert s.update_url == "https://example.test/release"
+    apply_update_error(mut s, "offline".clone())
+    assert s.update_state == "error"
+    assert !s.update_available
+    assert s.update_message == "offline"
+}
+
+test "casablanca city and country are not swapped" {
+    let found = nanoprayer.cities.default_city("Casablanca")
+    assert found is .Some(_)
+    if found is .Some(c) {
+        assert c.name == "Casablanca"
+        assert c.country == "Morocco"
+        assert c.country_code == "MA"
+    }
+}
+
+test "reminder toggles default zero minutes and allow 1..60 adjustments" {
+    let q = nanoprayer.reminders.qiyam_default()
+    assert q.minutes_before == 0i64
+    assert q.minutes_after == 0i64
+    let q1 = nanoprayer.reminders.toggle_before(q)
+    assert q1.before_enabled
+    assert q1.minutes_before == 15i64
+    let q2 = nanoprayer.reminders.toggle_after(q1)
+    assert q2.after_enabled
+    assert q2.minutes_after == 5i64
+    // Fine 1-minute adjustments down to 1 and up to 60.
+    let q3 = nanoprayer.reminders.adjust_minutes_after(q2, -1i64)
+    assert q3.minutes_after == 4i64
+    let q4 = nanoprayer.reminders.adjust_minutes_after(q3, -10i64)
+    assert q4.minutes_after == 1i64
+    let q5 = nanoprayer.reminders.adjust_minutes_before(q4, 100i64)
+    assert q5.minutes_before == 60i64
+}
+
+test "pre-due prayer logging avoids 1/0 and preserves streaks" {
+    let d1 = test_date(2026, 12, 22)
+    let today = test_date(2026, 12, 23)
+    let hist: Vec<nanoprayer.statistics.DayLog> = []
+    nanoprayer.statistics.upsert(mut hist, d1, 63u8)
+
+    // Before Fajr (nothing due yet), user logs Fajr early: 1/1 (100%), not 1/0 (0%).
+    let none_due: [bool; 6] = [false, false, false, false, false, false]
+    let det0 = nanoprayer.statistics.detail(hist, today, today, today, 1u8, none_due)
+    assert det0.completed == 1u64
+    assert det0.expected == 1u64
+    assert det0.rate == 100.0f32
+    // Streak from yesterday stays 1 (today has 0 due prayers so it neither breaks nor extends).
+    let (cur0, best0) = nanoprayer.statistics.streaks_ext(hist, d1, today, 1u8, none_due)
+    assert cur0 == 1u64
+    assert best0 == 1u64
+
+    // Fajr + Sunrise are due; user logs Fajr + Sunrise + Dhuhr (future): streak extends to 2!
+    let two_due: [bool; 6] = [true, true, false, false, false, false]
+    let mask_three = 1u8 | 2u8 | 4u8
+    let det1 = nanoprayer.statistics.detail(hist, today, today, today, mask_three, two_due)
+    assert det1.completed == 3u64
+    assert det1.expected == 3u64
+    assert det1.rate == 100.0f32
+    let (cur1, best1) = nanoprayer.statistics.streaks_ext(hist, d1, today, mask_three, two_due)
+    assert cur1 == 2u64
+    assert best1 == 2u64
+
+    // Fajr + Sunrise due; user logs ONLY future Dhuhr: streak must NOT be awarded.
+    let (cur2, _best2) = nanoprayer.statistics.streaks_ext(hist, d1, today, 4u8, two_due)
+    assert cur2 == 0u64
+}
+
+test "store delimiter escaping preserves equals pipes newlines and legacy paths" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    s.custom_adhan[0] = "C:\\Audio\\a=b|c\\adhan.mp3".clone()
+    s.agenda.push(nanoprayer.agenda.Item {
+        id: 1u64
+        title: "Read | Reflect = 100%\nLine 2".clone()
+        enabled: true
+        done: true
+        kind: .Event
+        calendar: .Gregorian
+        year: 2026i32
+        month: 12u8
+        day: 23u8
+        time_minute: -1i64
+        timing: .Fixed
+        fajr_offset: 0i64
+        recurrence: .Once
+        play_sound: false
+        sound: 0u8
+        sound_path: "C:\\dir=1\\my|tone.wav".clone()
+    })
+    let text = nanoprayer.app.store.serialize(s)
+    let s2 = initial_state(now)
+    nanoprayer.app.store.deserialize(mut s2, text)
+    assert s2.custom_adhan[0] == "C:\\Audio\\a=b|c\\adhan.mp3"
+    assert s2.agenda.len() == 1u64
+    assert s2.agenda[0].title == "Read | Reflect = 100%\nLine 2"
+    assert s2.agenda[0].sound_path == "C:\\dir=1\\my|tone.wav"
+    assert s2.agenda[0].time_minute == -1i64
+    assert s2.agenda[0].done
+}
+
+test "hex validation protects saved colors and surfaces inline error" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    assert s.accent_hex == "#7891df"
+    assert !set_accent_hex_draft(mut s, "#zz1234".clone())
+    assert s.accent_hex_draft == "#zz1234"
+    assert s.accent_hex == "#7891df"
+    assert s.hex_error.len() > 0u64
+    assert !validate_and_apply_hex(mut s)
+    assert set_accent_hex_draft(mut s, "AABBCC".clone())
+    assert s.accent_hex == "#aabbcc"
+    assert s.hex_error == ""
+    assert validate_and_apply_hex(mut s)
+}
+
+test "reminder label respects show_time show_countdown and i18n language" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    let occ = now + 900i64
+    s.notification_show_time = true
+    s.notification_show_countdown = true
+    let l1 = reminder_label(s, 0u8, .Before, occ, now)
+    assert l1.body.contains("15 minutes")
+    assert l1.body.contains("at ")
+
+    s.notification_show_time = false
+    let l2 = reminder_label(s, 0u8, .Before, occ, now)
+    assert l2.body.contains("15 minutes")
+    assert !l2.body.contains("at ")
+
+    s.notification_show_countdown = false
+    let l3 = reminder_label(s, 0u8, .Before, occ, now)
+    assert !l3.body.contains("15 minutes")
+    assert l3.body.contains("coming up soon")
+
+    s.language = "tr".clone()
+    let l4 = reminder_label(s, 0u8, .OnTime, occ, now)
+    assert l4.title.contains("Sabah")
+}
+
+test "active alert carries effective volume and preview target tracks slot" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    s.global_volume = 0.5f32
+    s.reminders[2].volume = 0.5f32
+    test_reminder(mut s, 2u8, now)
+    assert s.alert.volume > 0.24f32 && s.alert.volume < 0.26f32
+    respond_alert(mut s, .Dismiss, now)
+
+    s.selected_reminder = 3u8
+    preview_adhan_sound(mut s)
+    assert s.preview_target == "adhan"
+    assert s.preview_slot == 3u64
+    preview_reminder_sound(mut s)
+    assert s.preview_target == "reminder"
+    assert s.preview_slot == 3u64
+    request_stop_audio(mut s)
+    assert s.preview_target == ""
+}
+
+test "agenda supports all-day events zero-min fajr preserves done and guards calendar switch" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    // All-day event (empty time).
+    open_agenda_new(mut s, 0u64)
+    s.draft.title = "Fasting day".clone()
+    s.draft.date_text = "2026-12-23".clone()
+    s.draft.time_text = "".clone()
+    save_agenda_draft(mut s)
+    assert s.agenda.len() == 1u64
+    assert s.agenda[0].time_minute == -1i64
+    s.agenda[0].done = true
+    open_agenda_edit(mut s, 0u64)
+    assert s.draft.time_text == ""
+    s.draft.title = "Fasting day edited".clone()
+    save_agenda_draft(mut s)
+    assert s.agenda[0].done == true
+    assert s.agenda[0].title == "Fasting day edited"
+
+    // 0 min before Fajr alarm.
+    open_agenda_new(mut s, 1u64)
+    s.draft.title = "At Fajr alarm".clone()
+    s.draft.timing = .BeforeFajr
+    s.draft.fajr_minutes = 0i64
+    assert fajr_offset_label(0i64) == "At Fajr"
+    save_agenda_draft(mut s)
+    assert s.agenda.len() == 2u64
+    assert s.agenda[1].fajr_offset == 0i64
+
+    // Invalid date does not flip calendar.
+    open_agenda_new(mut s, 0u64)
+    s.draft.calendar = .Gregorian
+    s.draft.date_text = "not-a-date".clone()
+    cycle_draft_calendar(mut s)
+    assert s.draft.calendar == .Gregorian
+    assert s.draft.error.len() > 0u64
+}
+
+test "calendar month stepping clamps day and bounds 1900..2100" {
+    let now = test_noon_cairo()
+    let s = initial_state(now)
+    s.cal_year = 2026i32
+    s.cal_month = 1u8
+    s.cal_selected = 31u8
+    assert calendar_step_month(mut s, 1i32)
+    assert s.cal_month == 2u8
+    assert s.cal_selected == 28u8
+
+    s.cal_year = 1900i32
+    s.cal_month = 1u8
+    assert !calendar_step_month(mut s, -1i32)
+    assert s.cal_year == 1900i32 && s.cal_month == 1u8
+
+    s.cal_year = 2100i32
+    s.cal_month = 12u8
+    assert !calendar_step_month(mut s, 1i32)
+    assert s.cal_year == 2100i32 && s.cal_month == 12u8
+}

@@ -1,0 +1,205 @@
+/// Agenda events, recurring alarms, and occurrence arithmetic.
+namespace nanoprayer.agenda
+
+@derive(Eq, Copy, Show)
+pub enum Kind { Event, Alarm }
+
+@derive(Eq, Copy, Show)
+pub enum CalendarKind { Gregorian, Hijri }
+
+@derive(Eq, Copy, Show)
+pub enum Recurrence { Once, Daily, Weekly, Yearly }
+
+@derive(Eq, Copy, Show)
+pub enum Timing { Fixed, BeforeFajr }
+
+@derive(Show)
+pub struct Item {
+    pub id: u64 = 0u64
+    pub title: str = ""
+    pub enabled: bool = true
+    pub done: bool = false
+    pub kind: Kind = .Event
+    pub calendar: CalendarKind = .Gregorian
+    pub year: i32 = 2026i32
+    pub month: u8 = 12u8
+    pub day: u8 = 23u8
+    pub time_minute: i64 = 540i64
+    pub timing: Timing = .Fixed
+    pub fajr_offset: i64 = -30i64
+    pub recurrence: Recurrence = .Once
+    pub play_sound: bool = false
+    pub sound: u8 = 0u8
+    pub sound_path: str = ""
+}
+
+pub fn recurrence_name(r: Recurrence) -> str {
+    match r {
+        .Once => "Once", .Daily => "Daily", .Weekly => "Weekly", .Yearly => "Yearly",
+    }
+}
+
+pub fn kind_name(k: Kind) -> str {
+    match k { .Event => "Event", .Alarm => "Alarm" }
+}
+
+pub fn calendar_name(c: CalendarKind) -> str {
+    match c { .Gregorian => "Gregorian", .Hijri => "Hijri" }
+}
+
+/// First civil Gregorian date on which the item's recurrence begins.
+pub fn start_date(item: Item, hijri_offset: i64) -> Option<nanoprayer.calendar.Date> {
+    if item.calendar == .Gregorian {
+        nanoprayer.calendar.from_ymd(item.year, item.month, item.day)
+    } else {
+        if item.year < 1i32 || item.year > 9999i32 || item.month < 1u8 || item.month > 12u8
+            || item.day < 1u8 || item.day > 30u8 {
+            return .None
+        }
+        let hijri = nanoprayer.calendar.HijriDate { year: item.year, month: item.month, day: item.day }
+        let nominal = nanoprayer.calendar.hijri_to_gregorian(hijri)
+        let check = nanoprayer.calendar.gregorian_to_hijri(nominal)
+        if check == hijri {
+            .Some(nanoprayer.calendar.add_days(nominal, -hijri_offset))
+        } else {
+            .None
+        }
+    }
+}
+
+pub fn occurs_on(item: Item, date: nanoprayer.calendar.Date, hijri_offset: i64) -> bool {
+    if !item.enabled {
+        return false
+    }
+    let start = start_date(item, hijri_offset) ?? { return false }
+    if nanoprayer.calendar.day_number(date) < nanoprayer.calendar.day_number(start) {
+        return false
+    }
+    match item.recurrence {
+        .Once => date == start
+        .Daily => true
+        .Weekly => nanoprayer.calendar.weekday_mon0(date) == nanoprayer.calendar.weekday_mon0(start)
+        .Yearly => {
+            if item.calendar == .Gregorian {
+                date.month == item.month && date.day == item.day
+            } else {
+                let h = nanoprayer.calendar.gregorian_to_hijri(
+                    nanoprayer.calendar.add_days(date, hijri_offset)
+                )
+                h.month == item.month && h.day == item.day
+            }
+        }
+    }
+}
+
+pub fn day_count(items: Vec<Item>, date: nanoprayer.calendar.Date, hijri_offset: i64) -> u64 {
+    let n = 0u64
+    for item in items {
+        if occurs_on(item, date, hijri_offset) { n += 1u64 }
+    }
+    n
+}
+
+/// UTC instant of an alarm occurrence on `date`, or .None for events/disabled
+/// items. Fixed-time alarms use the active zone's DST-aware wall clock; Fajr
+/// alarms are anchored to the adjusted Fajr instant for that civil date.
+pub fn alarm_due_utc(
+    item: Item,
+    date: nanoprayer.calendar.Date,
+    zone: str,
+    geo: nanoprayer.astro.Geo,
+    opts: nanoprayer.prayer.Options,
+    adj: nanoprayer.prayer.Adjustments,
+    hijri_offset: i64,
+) -> Option<i64> {
+    if item.kind != .Alarm || !item.enabled || !occurs_on(item, date, hijri_offset) {
+        return .None
+    }
+    if item.timing == .BeforeFajr {
+        let day = nanoprayer.today.calculate_at(zone, date, geo, opts, adj, 0i64)?
+        let fajr = day.times[0]
+        .Some(fajr + item.fajr_offset * 60i64)
+    } else {
+        .Some(nanoprayer.zone.utc_for_local(zone, date, item.time_minute))
+    }
+}
+
+/// Next occurrence of the item at or after `from_date`, searching up to `days`.
+pub fn next_occurrence_date(item: Item, from_date: nanoprayer.calendar.Date, hijri_offset: i64, days: i64) -> Option<nanoprayer.calendar.Date> {
+    if !item.enabled {
+        return .None
+    }
+    let start = start_date(item, hijri_offset) ?? { return .None }
+    if item.recurrence == .Once {
+        if nanoprayer.calendar.day_number(start) >= nanoprayer.calendar.day_number(from_date) {
+            return .Some(start)
+        } else {
+            return .None
+        }
+    }
+    let from = if nanoprayer.calendar.day_number(from_date) >= nanoprayer.calendar.day_number(start) {
+        from_date
+    } else {
+        start
+    }
+    for i in 0..days {
+        let d = nanoprayer.calendar.add_days(from, i)
+        if occurs_on(item, d, hijri_offset) {
+            return .Some(d)
+        }
+    }
+    .None
+}
+
+/// Parse YYYY-MM-DD text to a civil date (strict 4-digit year shape not required,
+/// valid calendar date is enforced).
+pub fn parse_date(text: str) -> Option<nanoprayer.calendar.Date> {
+    let parts = text.trim().split("-")
+    if parts.len() != 3u64 { return .None }
+    let y = std.num.parse_i64(parts[0].trim()) ?? { return .None }
+    let m = std.num.parse_i64(parts[1].trim()) ?? { return .None }
+    let d = std.num.parse_i64(parts[2].trim()) ?? { return .None }
+    if y < -9999i64 || y > 9999i64 || m < 1i64 || m > 12i64 || d < 1i64 || d > 31i64 {
+        return .None
+    }
+    nanoprayer.calendar.from_ymd(y.to_i32(), m.to_u8(), d.to_u8())
+}
+
+/// Parse HH:MM into minute-of-day.
+pub fn parse_time(text: str) -> Option<i64> {
+    let parts = text.trim().split(":")
+    if parts.len() != 2u64 { return .None }
+    let h = std.num.parse_i64(parts[0].trim()) ?? { return .None }
+    let m = std.num.parse_i64(parts[1].trim()) ?? { return .None }
+    if h < 0i64 || h > 23i64 || m < 0i64 || m > 59i64 { return .None }
+    .Some(h * 60i64 + m)
+}
+
+pub fn format_time(minute: i64) -> str {
+    let total = if minute < 0i64 { 0i64 } else { minute }
+    let h = (total / 60i64) % 24i64
+    let m = total % 60i64
+    let out: Vec<str> = []
+    if h < 10i64 { out.push("0") }
+    out.push(std.text.show(h))
+    out.push(":")
+    if m < 10i64 { out.push("0") }
+    out.push(std.text.show(m))
+    std.text.join(out, "")
+}
+
+pub fn format_iso(d: nanoprayer.calendar.Date) -> str {
+    let out: Vec<str> = []
+    let y = d.year.to_i64()
+    if y < 1000i64 { out.push("0") }
+    if y < 100i64 { out.push("0") }
+    if y < 10i64 { out.push("0") }
+    out.push(std.text.show(d.year))
+    out.push("-")
+    if d.month < 10u8 { out.push("0") }
+    out.push(std.text.show(d.month))
+    out.push("-")
+    if d.day < 10u8 { out.push("0") }
+    out.push(std.text.show(d.day))
+    std.text.join(out, "")
+}
