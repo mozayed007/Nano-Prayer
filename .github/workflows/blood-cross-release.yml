@@ -36,7 +36,7 @@ jobs:
       - name: Fetch, test, check, and build Blood app
         working-directory: blood
         run: |
-          rm -f package.lock
+          blood pkg update
           blood pkg fetch
           blood test
           blood check app/main.blood --all-errors
@@ -111,7 +111,7 @@ jobs:
       - name: Fetch, test, check, and build Blood app
         working-directory: blood
         run: |
-          rm -f package.lock
+          blood pkg update
           blood pkg fetch
           blood test
           blood check app/main.blood --all-errors
