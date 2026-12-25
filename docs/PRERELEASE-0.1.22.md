@@ -1,6 +1,6 @@
 # NanoPrayer v0.1.22 prerelease
 
-Draft prerelease prepared for Windows x64 (pending publication).
+[Published December 25, 2026](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.22) · [Windows build](https://github.com/mozayed007/Nano-Prayer/actions/runs/51811495811) · [Checksums](https://github.com/mozayed007/Nano-Prayer/releases/download/v0.1.22/SHA256SUMS.txt)
 
 ## Draft release notes
 
@@ -52,6 +52,15 @@ The [tag workflow](../.github/workflows/release.yml) copies only the **Draft rel
 - **Verified:** Solo standalone `NanoPrayer_v0.1.22_blood_portable.exe` E2E run in an isolated empty directory (zero external `assets/` folder, isolated `APPDATA` and `LOCALAPPDATA`) passed across Today Dark, Today Light, Today Sky Preview (`1200x830`), and `980x660` minimum window size with zero clipping; embedded icons and About banner decoded purely in memory via WIC (`0` `.png` temp files written to `LOCALAPPDATA`); previewing Fajr on-time Adhan materialized `%LOCALAPPDATA%\NanoPrayer\assets\adhan_fajr.mp3` (`6,231,243` bytes, SHA-256 `E8186F85DDEA508B60ADBA922E87FB999136DB7687474B48CADA38D4D8F598AD`, exact match to `blood/assets/adhan_fajr.mp3`) with active MCI playback and clean stop.
 - **Verified:** NSIS setup wizard smoke check (`NanoPrayer_v0.1.22_blood_setup.exe`) rendered `NanoPrayer (Native Blood Edition) 0.1.22 Setup` with the embedded NanoPrayer icon and exited cleanly via `Cancel -> Yes` with zero Start Menu or registry modifications.
 - **Not run:** Installation on a clean Windows account, upgrade from v0.1.21, physical speaker playback checks, four-hour resource soak, and game frame-time captures on this package.
+
+### GitHub package verification
+
+**Verified:** The [release workflow](https://github.com/mozayed007/Nano-Prayer/actions/runs/51811495811) built commit `7f329227324031883ec1401a7981256324395a33`. All seven published release assets matched GitHub's SHA-256 digests, and all four Windows x64 executable hashes matched the public [`SHA256SUMS.txt`](https://github.com/mozayed007/Nano-Prayer/releases/download/v0.1.22/SHA256SUMS.txt) (`8E760899CFFA249D60C2B24B23A2ADA938F6E94E2D5CDF6F19701A4CAB87668C`):
+- `NanoPrayReminder_v0.1.22_setup.exe`: `26,856,962` bytes, PE `0.1.22`, SHA-256 `241AA0214B41A43D5F571AA3E1DF165FA0D610C711AC22E769160BB538DF3B49`.
+- `NanoPrayReminder_v0.1.22_portable.exe`: `21,217,792` bytes, PE `0.1.22`, SHA-256 `63501BA5003B91D94D1A963B257F74DEDCC9F52318431753B203E7D63BB639B7`.
+- `NanoPrayer_v0.1.22_blood_setup.exe`: `12,979,118` bytes, PE `0.1.22`, SHA-256 `27F7B006512C01092DA4CC00C717E5073AC7807609A8CDD956BB3EAB2FC01FAF`.
+- `NanoPrayer_v0.1.22_blood_portable.exe`: `14,701,568` bytes, PE `0.1.22`, SHA-256 `A1A1C79AA37B8CBBB9CAF2A46D9E34FDAA13B4BED41D3DAFE243217BABFCD211`.
+- `Source-code-v0.1.22.zip` (`28,634,666` bytes, SHA-256 `F0B257BD74D440E3BCB6D07BB955E017D95ABE2767A4AB59FCBCA727D71C543E`) and `Source-code-v0.1.22.tar.gz` (`28,556,299` bytes, SHA-256 `67390E600964E7C3513F418157E3F5C9F2326A832FF2AC9711314DB78F12DD63`) each contained all `244` tracked files from the tagged commit.
 
 ### Publication procedure
 

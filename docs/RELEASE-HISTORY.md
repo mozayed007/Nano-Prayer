@@ -8,9 +8,9 @@ The public release links below identify historical downloads.
 - **Rust/Tauri Edition**: on-time standalone prayer alerts now remain visible for the full Adhan playback duration (with a 60-second fallback if playback fails), re-assert `HWND_TOPMOST` without stealing focus, and display reliably on the primary monitor even when the main window is focused.
 - Both editions use independent config files (`%APPDATA%\nano-pray-reminder\config\config.toml` for Rust/Tauri, `%APPDATA%\NanoPrayer\settings.conf` for Native Blood).
 
-Prepared for release (pending publication).
+Published December 25, 2026 from commit `7f32922`. All seven GitHub asset digests matched the verified files, all four Windows x64 executables report version `0.1.22` and match `SHA256SUMS.txt`, and the source archives contain all `244` files from the tagged commit.
 
-[Release notes and checklist](PRERELEASE-0.1.22.md) · [Native Blood Edition](../blood/README.md)
+[Public release](https://github.com/mozayed007/Nano-Prayer/releases/tag/v0.1.22) · [Windows build](https://github.com/mozayed007/Nano-Prayer/actions/runs/51811495811) · [Release notes and checks](PRERELEASE-0.1.22.md) · [Native Blood Edition](../blood/README.md)
 
 ## v0.1.21 prerelease
 
