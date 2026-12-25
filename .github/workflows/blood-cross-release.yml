@@ -93,12 +93,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux desktop dev libraries and Blood 0.0.19
+      - name: Install Blood 0.0.19 (Linux x64)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
-            libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libpng-dev libdbus-1-dev
           mkdir -p "$HOME/.blood-ci"
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz" -o /tmp/blood.tar.gz
           tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood-ci"
